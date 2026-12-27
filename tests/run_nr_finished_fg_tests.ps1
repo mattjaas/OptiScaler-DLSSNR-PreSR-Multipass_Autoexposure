@@ -23,6 +23,7 @@ $end = $late.IndexOf('// The body of ApplyNativeInput', $start)
 if ($start -lt 0 -or $end -le $start) { throw 'Finished Picture routing source markers changed.' }
 [IO.File]::WriteAllText((Join-Path $validation 'FinishedRouting.inl'), $late.Substring($start, $end - $start), [Text.UTF8Encoding]::new($false))
 $cases = @(
+    @{ Source = 'tests/nr_gpu/nr_streamline_tags.cpp'; Libs = '' },
     @{ Source = 'tests/nr_gpu/nr_streamline_hooks.cpp'; Libs = 'd3d12.lib dxgi.lib' },
     @{ Source = 'tests/nr_gpu/nr_streamline_picture_smoke.cpp'; Libs = 'd3d12.lib dxgi.lib' },
     @{ Source = 'tests/nr_gpu/nr_finished_routing.cpp'; Libs = 'd3d12.lib dxgi.lib' },
@@ -44,7 +45,7 @@ try {
         $name = [IO.Path]::GetFileNameWithoutExtension($case.Source)
         $exe = Join-Path $validation "$name.exe"
         $obj = Join-Path $validation "$name.obj"
-        & cmd /d /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /O2 /I`"$validation`" /IOptiScaler /IOptiScaler/include $($case.Source) /Fe:`"$exe`" /Fo:`"$obj`" /link $($case.Libs)"
+        & cmd /d /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /O2 /I`"$validation`" /IOptiScaler /IOptiScaler/include /Iexternal/streamline $($case.Source) /Fe:`"$exe`" /Fo:`"$obj`" /link $($case.Libs)"
         if ($LASTEXITCODE -ne 0) { throw "Compile failed: $name" }
         & $exe @($case.Args)
         if ($LASTEXITCODE -ne 0) { throw "Test failed: $name" }

@@ -832,17 +832,15 @@ void ApplyToFinishedPicture(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue
     ApplyFinishedSwapchain(swapchain, queue, false);
 }
 
-bool ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue,
+void ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue,
                               uint64_t snapshot)
 {
     if (State::Instance().isShuttingDown || !swapchain || !picture || !queue)
-        return false;
+        return;
     const auto desc = picture->GetDesc();
     const auto space = NativeInputColourSpace(swapchain, desc.Format);
     std::lock_guard<std::recursive_mutex> lock(g_nrMutex);
-    const auto before = Late::successes;
     ApplyFinishedColor(picture, queue, space, true, desc, snapshot);
-    return Late::successes > before && Config::Instance()->DlssNrApplyModel.value_or_default();
 }
 
 void ApplyToStreamlinePassthrough(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, uint64_t snapshot)

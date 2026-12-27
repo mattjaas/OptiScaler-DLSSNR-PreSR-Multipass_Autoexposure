@@ -128,7 +128,7 @@ template <bool Local> struct Hooks
     inline static std::atomic<GetIndex> getIndex { nullptr };
     inline static std::atomic<GetBuffer> getBuffer { nullptr };
 
-    static void Apply(IDXGISwapChain* swapchain, UINT flags, bool skip, EditedPresent& edited)
+    static void Apply(IDXGISwapChain* swapchain, UINT flags, bool skip)
     {
         if (State::Instance().isShuttingDown || skip || (flags & DXGI_PRESENT_TEST))
             return;
@@ -142,10 +142,7 @@ template <bool Local> struct Hooks
         {
             auto picture = Read(swapchain, getIndex.load(), getBuffer.load());
             if (picture)
-            {
-                if (ApplyToStreamlinePicture(swapchain, picture.Get(), queue.Get(), snapshot) && !Local)
-                    edited.Publish(Util::RealObjectIdentity(picture.Get()));
-            }
+                ApplyToStreamlinePicture(swapchain, picture.Get(), queue.Get(), snapshot);
             else if (!GameFgMayBeRunning())
                 ApplyToStreamlinePassthrough(swapchain, queue.Get(), snapshot);
             else
@@ -158,15 +155,13 @@ template <bool Local> struct Hooks
 
     static HRESULT BeforePresent(IDXGISwapChain* swapchain, UINT interval, UINT flags, bool& skip)
     {
-        EditedPresent edited;
-        Apply(swapchain, flags, skip, edited);
+        Apply(swapchain, flags, skip);
         return originalPresent.load()(swapchain, interval, flags, skip);
     }
     static HRESULT BeforePresent1(IDXGISwapChain* swapchain, UINT interval, UINT flags,
                                   const DXGI_PRESENT_PARAMETERS* parameters, bool& skip)
     {
-        EditedPresent edited;
-        Apply(swapchain, flags, skip, edited);
+        Apply(swapchain, flags, skip);
         return originalPresent1.load()(swapchain, interval, flags, parameters, skip);
     }
     static HRESULT CreateForHwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,
@@ -240,6 +235,21 @@ bool NativeFgRunning()
     return !replaced &&
            GameFrameGenerationOn(fg && fg->IsActive() && !fg->IsPaused(), state.activeFgInput == FGInput::DLSSG,
                                  state.activeFgOutput == FGOutput::DLSSG, GameFgMayBeRunning(), UINT64_MAX);
+}
+
+bool FilterNativeHudless()
+{
+    const auto& state = State::Instance();
+    if (state.isShuttingDown || !Supported(false) || !registrations[0].load(std::memory_order_acquire) ||
+        state.activeFgOutput != FGOutput::NoFG)
+        return false;
+    const auto& cfg = *Config::Instance();
+    // Tags can precede the first evaluation. Don't depend on an NGX call on the Present
+    // thread. Only an explicit successful Off rules out FG on this registered app chain.
+    const auto& counts = DlssgTelemetry::Get();
+    return cfg.DlssNrEnabled.value_or_default() && cfg.DlssNrFinishedPicture.value_or_default() &&
+           cfg.DlssNrApplyModel.value_or_default() &&
+           (!counts.optionsSeen.load(std::memory_order_acquire) || GameFgMayBeRunning());
 }
 
 bool PauseEvaluation()

@@ -7,6 +7,7 @@
 #include <intrin.h>
 #include <Config.h>
 #include <dlssnr/DlssNr_StreamlinePicture.h>
+#include <dlssnr/DlssNr_FinishedTags.h>
 
 #include <nvapi/fakenvapi.h>
 #include <misc/IdentifyGpu.h>
@@ -586,9 +587,37 @@ sl::Result StreamlineHooks::hkslSetFeatureLoaded(sl::Feature feature, bool loade
     return o_slSetFeatureLoaded(feature, loaded);
 }
 
+static void ReportFinishedTags(sl::Result result)
+{
+    static std::atomic_bool accepted = false, rejected = false;
+    if (result == sl::Result::eOk)
+    {
+        if (!accepted.exchange(true))
+            LOG_INFO("Finished Picture: Streamline accepted HUDLess removal before native DLSS-G");
+    }
+    else if (!rejected.exchange(true))
+        LOG_WARN("Finished Picture: Streamline rejected HUDLess removal ({})", static_cast<int>(result));
+}
+
+static bool ManagedTagInput()
+{
+    const auto input = State::Instance().activeFgInput;
+    return input == FGInput::NvngxFG || input == FGInput::DLSSG;
+}
+
 sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags,
                                        uint32_t numTags, sl::CommandBuffer* cmdBuffer)
 {
+    if (!ManagedTagInput())
+    {
+        if (renderApi != sl::RenderAPI::eD3D12)
+            return o_slSetTag(viewport, tags, numTags, cmdBuffer);
+        return DlssNr::StreamlinePicture::ForwardTags(
+            tags, numTags, DlssNr::StreamlinePicture::FilterNativeHudless,
+            [&](const sl::ResourceTag* batch) { return o_slSetTag(viewport, batch, numTags, cmdBuffer); },
+            ReportFinishedTags);
+    }
+
     if (renderApi == sl::RenderAPI::eD3D11)
     {
         LOG_ERROR("hkslSetTag doesn't support DX11");
@@ -676,6 +705,18 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
                                                const sl::ResourceTag* resources, uint32_t numResources,
                                                sl::CommandBuffer* cmdBuffer)
 {
+    if (!ManagedTagInput())
+    {
+        if (renderApi != sl::RenderAPI::eD3D12)
+            return o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
+        return DlssNr::StreamlinePicture::ForwardTags(
+            resources, numResources, DlssNr::StreamlinePicture::FilterNativeHudless,
+            [&](const sl::ResourceTag* batch) {
+                return o_slSetTagForFrame(frame, viewport, batch, numResources, cmdBuffer);
+            },
+            ReportFinishedTags);
+    }
+
     if (renderApi == sl::RenderAPI::eD3D11)
     {
         LOG_ERROR("hkslSetTagForFrame doesn't support DX11");
@@ -2224,8 +2265,7 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                 if (o_slEvaluateFeature != nullptr)
                     DetourAttach(&(PVOID&) o_slEvaluateFeature, hkslEvaluateFeature);
 
-                if (State::Instance().activeFgInput == FGInput::NvngxFG ||
-                    State::Instance().activeFgInput == FGInput::DLSSG)
+                if (ManagedTagInput() || sl_version.major == 2)
                 {
                     if (o_slSetTag != nullptr)
                         DetourAttach(&(PVOID&) o_slSetTag, hkslSetTag);
@@ -2233,7 +2273,7 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                     if (o_slSetTagForFrame != nullptr)
                         DetourAttach(&(PVOID&) o_slSetTagForFrame, hkslSetTagForFrame);
 
-                    if (o_slSetConstants != nullptr)
+                    if (ManagedTagInput() && o_slSetConstants != nullptr)
                         DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants);
                 }
 

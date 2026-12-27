@@ -313,6 +313,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="dlssnr\DlssNr_StreamlinePicture.h" />
+    <ClInclude Include="dlssnr\DlssNr_FinishedTags.h" />
     <ClInclude Include="dlssnr\DlssNr_GpuLifetime.h" />
     <ClInclude Include="dlssnr\DlssNr_AllocatorEpochs.h" />
     <ClInclude Include="dlssnr\DlssNr_GuidedShaping.h" />

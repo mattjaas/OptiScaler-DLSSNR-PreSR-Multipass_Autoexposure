@@ -30,7 +30,7 @@ struct Setting
 };
 struct Config
 {
-    Setting DlssNrEnabled, DlssNrFinishedPicture;
+    Setting DlssNrEnabled, DlssNrFinishedPicture, DlssNrApplyModel;
     static Config* Instance()
     {
         static Config cfg;
@@ -62,7 +62,7 @@ enum class DLSSGMode
 };
 }
 enum class FGInput { Other, DLSSG };
-enum class FGOutput { Other, DLSSG };
+enum class FGOutput { NoFG, Other, DLSSG };
 struct FakeFg { bool active = true, paused = false; bool IsActive() { return active; } bool IsPaused() { return paused; } };
 struct State
 {
@@ -83,12 +83,10 @@ struct State
 };
 namespace Util
 {
-IUnknown* RealObjectIdentity(IUnknown* resource) { return resource; }
 bool CheckForRealObject(const char*, IUnknown*, IUnknown**) { return false; }
 } // namespace Util
 #define LOG_INFO(...) ((void) 0)
 static ID3D12Resource* expectedPicture;
-static ID3D12Resource* expectedHudless;
 static ID3D12CommandQueue* expectedQueue;
 static unsigned edits = 0, passthroughEdits = 0;
 static bool expectPq = false;
@@ -107,7 +105,7 @@ void EndStreamlinePicture(uint64_t snapshot, const char* unavailable)
     ++appBoundaries;
     lastUnavailable = unavailable ? unavailable : "";
 }
-bool ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue, uint64_t snapshot)
+void ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue, uint64_t snapshot)
 {
     Expect(snapshot == 1, "App composition did not receive the frozen capture boundary");
     Expect(picture == expectedPicture, "Mixed local and game plugin buffers");
@@ -121,7 +119,6 @@ bool ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture
         Expect(picture->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM, "Lost 10-bit application buffer");
     }
     ++edits;
-    return true;
 }
 void ApplyToStreamlinePassthrough(IDXGISwapChain*, ID3D12CommandQueue* queue, uint64_t snapshot)
 {
@@ -134,41 +131,6 @@ void ApplyToStreamlinePassthrough(IDXGISwapChain*, ID3D12CommandQueue* queue, ui
 // The runner copies the production body unchanged, replacing only application includes with these seams.
 #include "StreamlinePicture.cpp"
 #include "FinishedPluginLookup.inl"
-
-struct FakeParameters
-{
-    ID3D12Resource *back, *hudless;
-    unsigned writes = 0;
-    int Get(const char* key, ID3D12Resource** out)
-    {
-        if (!strcmp(key, "DLSSG.Backbuffer"))
-            *out = back;
-        else if (!strcmp(key, "DLSSG.HUDLess"))
-            *out = hudless;
-        else
-            return -1;
-        return 1;
-    }
-    void Set(const char* key, ID3D12Resource* value)
-    {
-        Expect(!strcmp(key, "DLSSG.HUDLess"), "Changed a different NGX input");
-        hudless = value;
-        ++writes;
-    }
-};
-
-static void CheckHudless(ID3D12Resource* back, ID3D12Resource* hudless, bool suppress)
-{
-    FakeParameters parameters { back, hudless };
-    for (unsigned subframe = 0; subframe < 3; ++subframe)
-    {
-        DlssNr::StreamlinePicture::ScopedHudless guard(&parameters, Util::RealObjectIdentity, 1);
-        Expect(guard.Active() == suppress && parameters.hudless == (suppress ? nullptr : hudless),
-               "Wrong native DLSS-G input");
-    }
-    Expect(parameters.hudless == hudless && parameters.writes == (suppress ? 6u : 0u),
-           "Leaked a HUD-less override across evaluations");
-}
 
 template <unsigned Runtime> struct Plugin
 {
@@ -190,15 +152,6 @@ template <unsigned Runtime> struct Plugin
     static HRESULT Present(IDXGISwapChain*, UINT, UINT, bool&)
     {
         Expect(edits == expectedEdits, "NR did not run before FG consumed the picture");
-        if (Runtime == 0 && calls == 0)
-        {
-            CheckHudless(picture.Get(), expectedHudless, true);
-            CheckHudless(expectedHudless, picture.Get(), false);
-            CheckHudless(picture.Get(), picture.Get(), false);
-            CheckHudless(picture.Get(), nullptr, false);
-        }
-        if (Runtime == 1)
-            Expect(!DlssNr::StreamlinePicture::EditedPresent::Current(), "Local runtime inherited a native edit");
         ++calls;
         return S_OK;
     }
@@ -272,6 +225,8 @@ try
     using namespace DlssNr::StreamlinePicture;
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOn;
     Expect(PauseEvaluation(), "Unregistered native FG did not pause expensive evaluate");
+    State::Instance().activeFgOutput = FGOutput::NoFG;
+    Expect(!FilterNativeHudless(), "Unregistered game lost HUD-less colour");
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOff;
     Expect(!Wrap(nullptr, Plugin<0>::Get) && !Wrap("slHookPresent", nullptr), "Accepted incomplete hook lookup");
     Expect(!Wrap("slHookPresent", MissingBuffer) && !Wrap("slHookPresent", MissingPresent1),
@@ -326,6 +281,16 @@ try
     Expect(RenderQueue(localChain.Get(), true).Get() == queue.Get(), "Legacy create lost the render queue");
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOn;
     Expect(!PauseEvaluation(), "Registered app handoff remained paused at evaluate");
+    Expect(FilterNativeHudless(), "Registered native FG kept the pre-NR tag");
+    Config::Instance()->DlssNrApplyModel.value = false;
+    Expect(!FilterNativeHudless(), "Hidden NR filtered tags");
+    Config::Instance()->DlssNrApplyModel.value = true;
+    Config::Instance()->DlssNrFinishedPicture.value = false;
+    Expect(!FilterNativeHudless(), "Upscaler placement filtered tags");
+    Config::Instance()->DlssNrFinishedPicture.value = true;
+    State::Instance().activeFgOutput = FGOutput::Other;
+    Expect(!FilterNativeHudless(), "Replacement FG filtered tags");
+    State::Instance().activeFgOutput = FGOutput::NoFG;
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOff;
     Expect(!RenderQueue(localChain.Get()) && !RenderQueue(nativeChain.Get(), true),
            "Native/local queue registration mixed runtime ownership");
@@ -337,10 +302,8 @@ try
     // Finished Picture uses the app-frame handoff by default, including when FG starts off.
     skip = false;
     expectedPicture = Plugin<0>::picture.Get();
-    expectedHudless = Plugin<1>::picture.Get();
     Plugin<0>::expectedEdits = edits + 1;
     Check(nativePresent(nativeChain.Get(), 0, 0, skip));
-    CheckHudless(expectedPicture, expectedHudless, false);
     Expect(edits == 1, "Default Finished Picture did not use the pre-FG handoff");
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOn;
     State::Instance().dlssgLastEvaluateFrame = State::Instance().frameCount;
@@ -388,6 +351,7 @@ try
     Config::Instance()->DlssNrEnabled.value = true;
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOff;
     DlssgTelemetry::RecordSetOptions(1, 1, false, 0);
+    Expect(!FilterNativeHudless(), "Explicit FG Off filtered tags");
     Plugin<0>::handled = false;
     Plugin<0>::expectedEdits = edits + 1;
     Check(nativePresent(nativeChain.Get(), 0, 0, skip));
