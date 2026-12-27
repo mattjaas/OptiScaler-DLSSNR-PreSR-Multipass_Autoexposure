@@ -125,7 +125,7 @@ uint64_t BeginStreamlinePicture();
 void EndStreamlinePicture(uint64_t snapshot, const char* unavailable = nullptr);
 void FinishedPictureUnavailable(const char* message);
 // Streamline app-facing buffer, still PRESENT, on its original render queue before interpolation.
-void ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue,
+bool ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue,
                               uint64_t snapshot);
 // A registered runtime stopped exposing app buffers with FG off. Compose once before pass-through Present.
 void ApplyToStreamlinePassthrough(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, uint64_t snapshot);

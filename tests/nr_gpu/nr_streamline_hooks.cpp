@@ -83,10 +83,12 @@ struct State
 };
 namespace Util
 {
+IUnknown* RealObjectIdentity(IUnknown* resource) { return resource; }
 bool CheckForRealObject(const char*, IUnknown*, IUnknown**) { return false; }
 } // namespace Util
 #define LOG_INFO(...) ((void) 0)
 static ID3D12Resource* expectedPicture;
+static ID3D12Resource* expectedHudless;
 static ID3D12CommandQueue* expectedQueue;
 static unsigned edits = 0, passthroughEdits = 0;
 static bool expectPq = false;
@@ -105,7 +107,7 @@ void EndStreamlinePicture(uint64_t snapshot, const char* unavailable)
     ++appBoundaries;
     lastUnavailable = unavailable ? unavailable : "";
 }
-void ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue, uint64_t snapshot)
+bool ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture, ID3D12CommandQueue* queue, uint64_t snapshot)
 {
     Expect(snapshot == 1, "App composition did not receive the frozen capture boundary");
     Expect(picture == expectedPicture, "Mixed local and game plugin buffers");
@@ -119,6 +121,7 @@ void ApplyToStreamlinePicture(IDXGISwapChain* swapchain, ID3D12Resource* picture
         Expect(picture->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM, "Lost 10-bit application buffer");
     }
     ++edits;
+    return true;
 }
 void ApplyToStreamlinePassthrough(IDXGISwapChain*, ID3D12CommandQueue* queue, uint64_t snapshot)
 {
@@ -131,6 +134,41 @@ void ApplyToStreamlinePassthrough(IDXGISwapChain*, ID3D12CommandQueue* queue, ui
 // The runner copies the production body unchanged, replacing only application includes with these seams.
 #include "StreamlinePicture.cpp"
 #include "FinishedPluginLookup.inl"
+
+struct FakeParameters
+{
+    ID3D12Resource *back, *hudless;
+    unsigned writes = 0;
+    int Get(const char* key, ID3D12Resource** out)
+    {
+        if (!strcmp(key, "DLSSG.Backbuffer"))
+            *out = back;
+        else if (!strcmp(key, "DLSSG.HUDLess"))
+            *out = hudless;
+        else
+            return -1;
+        return 1;
+    }
+    void Set(const char* key, ID3D12Resource* value)
+    {
+        Expect(!strcmp(key, "DLSSG.HUDLess"), "Changed a different NGX input");
+        hudless = value;
+        ++writes;
+    }
+};
+
+static void CheckHudless(ID3D12Resource* back, ID3D12Resource* hudless, bool suppress)
+{
+    FakeParameters parameters { back, hudless };
+    for (unsigned subframe = 0; subframe < 3; ++subframe)
+    {
+        DlssNr::StreamlinePicture::ScopedHudless guard(&parameters, Util::RealObjectIdentity, 1);
+        Expect(guard.Active() == suppress && parameters.hudless == (suppress ? nullptr : hudless),
+               "Wrong native DLSS-G input");
+    }
+    Expect(parameters.hudless == hudless && parameters.writes == (suppress ? 6u : 0u),
+           "Leaked a HUD-less override across evaluations");
+}
 
 template <unsigned Runtime> struct Plugin
 {
@@ -152,6 +190,15 @@ template <unsigned Runtime> struct Plugin
     static HRESULT Present(IDXGISwapChain*, UINT, UINT, bool&)
     {
         Expect(edits == expectedEdits, "NR did not run before FG consumed the picture");
+        if (Runtime == 0 && calls == 0)
+        {
+            CheckHudless(picture.Get(), expectedHudless, true);
+            CheckHudless(expectedHudless, picture.Get(), false);
+            CheckHudless(picture.Get(), picture.Get(), false);
+            CheckHudless(picture.Get(), nullptr, false);
+        }
+        if (Runtime == 1)
+            Expect(!DlssNr::StreamlinePicture::EditedPresent::Current(), "Local runtime inherited a native edit");
         ++calls;
         return S_OK;
     }
@@ -290,8 +337,10 @@ try
     // Finished Picture uses the app-frame handoff by default, including when FG starts off.
     skip = false;
     expectedPicture = Plugin<0>::picture.Get();
+    expectedHudless = Plugin<1>::picture.Get();
     Plugin<0>::expectedEdits = edits + 1;
     Check(nativePresent(nativeChain.Get(), 0, 0, skip));
+    CheckHudless(expectedPicture, expectedHudless, false);
     Expect(edits == 1, "Default Finished Picture did not use the pre-FG handoff");
     State::Instance().dlssgLastSetMode = sl::DLSSGMode::eOn;
     State::Instance().dlssgLastEvaluateFrame = State::Instance().frameCount;

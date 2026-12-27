@@ -23,7 +23,7 @@ struct Setting
 };
 struct Config
 {
-    Setting DlssNrEnabled, DlssNrFinishedPicture;
+    Setting DlssNrEnabled, DlssNrFinishedPicture, DlssNrApplyModel;
     static Config* Instance()
     {
         static Config value;
@@ -120,6 +120,8 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
         Expect(desc.Width == picture->GetDesc().Width && desc.Format == picture->GetDesc().Format,
                "Routing lost the current picture description after resize");
     ++composeRequests;
+    if (picture && handoff)
+        ++Late::successes;
 }
 void FinishedPictureUnavailable(const char* message);
 #include "FinishedSelect.inl"
@@ -175,7 +177,8 @@ try
     Expect(composeRequests == 1 && gameBufferQueries == 1, "Registered lower/generated presents applied NR again");
     expectedPicture = application.Get();
     expectedHandoff = true;
-    DlssNr::ApplyToStreamlinePicture(chain.Get(), application.Get(), queue.Get(), UINT64_MAX);
+    Expect(DlssNr::ApplyToStreamlinePicture(chain.Get(), application.Get(), queue.Get(), UINT64_MAX),
+           "Submitted visible edit was not reported");
     Expect(composeRequests == 2 && gameBufferQueries == 1, "App handoff replaced the supplied picture");
     expectedPicture = ordinary.Get();
     expectedHandoff = true; // FG-off app Present uses the same frozen capture boundary.
@@ -194,11 +197,20 @@ try
     Config::Instance()->DlssNrEnabled.value = true;
     State::Instance().isShuttingDown = true;
     DlssNr::ApplyToFinishedPicture(chain.Get(), queue.Get());
-    DlssNr::ApplyToStreamlinePicture(chain.Get(), application.Get(), queue.Get(), UINT64_MAX);
+    Expect(!DlssNr::ApplyToStreamlinePicture(chain.Get(), application.Get(), queue.Get(), UINT64_MAX),
+           "Shutdown reported an edited picture");
     DlssNr::ApplyToStreamlinePassthrough(chain.Get(), queue.Get(), UINT64_MAX);
     Expect(composeRequests == 4 && gameBufferQueries == 2, "Shutdown guard allowed presentation work");
     // Exercise the actual slot-building loop, expiration and boundary functions too.
     State::Instance().isShuttingDown = false;
+    expectedPicture = application.Get();
+    expectedHandoff = true;
+    expectedSpace = DlssNr::NativeInputColourSpace(chain.Get(), application->GetDesc().Format);
+    Config::Instance()->DlssNrApplyModel.value = false;
+    Expect(!DlssNr::ApplyToStreamlinePicture(chain.Get(), application.Get(), queue.Get(), UINT64_MAX),
+           "Hidden changes must keep the original HUD-less input");
+    Config::Instance()->DlssNrApplyModel.value = true;
+    DlssNr::Late::successes = 0;
     auto& slots = DlssNr::Late::slots;
     for (unsigned i = 0; i < slots.size(); ++i)
     {

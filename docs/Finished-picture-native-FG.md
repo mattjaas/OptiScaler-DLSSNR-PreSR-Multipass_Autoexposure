@@ -29,6 +29,23 @@ its protection against circular render/present queue waits. No new setting is re
   This is not support for every frame-generation API. D3D11, Vulkan, NR models, Superior,
   exposure settings and existing multi-view restrictions are unchanged.
 
+## Native DLSS-G and scene detail that trails during a pan
+
+The game's separate HUD-less colour can predate the Finished Picture edit. A generator
+that infers UI from the difference can then treat parts of the scene as stationary UI.
+During the native D3D12 Streamline Present hook, a successful visible edit identifies
+the application buffer. When native NGX evaluates DLSS-G with this exact backbuffer
+and a separate HUD-less texture, the wrapper temporarily clears `DLSSG.HUDLess` and
+restores it on return, including for each evaluation of multi-frame generation.
+Explicit UI, depth and motion inputs remain available. No additional GPU work is
+submitted by the wrapper. The generator may interpolate HUD elements differently.
+
+Check for `native DLSS-G using edited backbuffer without pre-NR HUDLess` once in
+OptiScaler.log. Compare a repeatable camera pan with v0.1.38 at the same base frame
+rate and FG multiplier, checking scene edges and HUD text separately. An evaluation
+after the hook returns, a copied backbuffer, a local plugin or a game without a
+separate HUD-less input will not trigger this workaround.
+
 ## Guide freshness and queue safety
 
 Always choose the **newest eligible capture**, then check readiness. Never substitute older

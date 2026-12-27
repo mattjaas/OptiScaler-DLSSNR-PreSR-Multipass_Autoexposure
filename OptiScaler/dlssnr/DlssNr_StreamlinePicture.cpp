@@ -128,7 +128,7 @@ template <bool Local> struct Hooks
     inline static std::atomic<GetIndex> getIndex { nullptr };
     inline static std::atomic<GetBuffer> getBuffer { nullptr };
 
-    static void Apply(IDXGISwapChain* swapchain, UINT flags, bool skip)
+    static void Apply(IDXGISwapChain* swapchain, UINT flags, bool skip, EditedPresent& edited)
     {
         if (State::Instance().isShuttingDown || skip || (flags & DXGI_PRESENT_TEST))
             return;
@@ -142,7 +142,10 @@ template <bool Local> struct Hooks
         {
             auto picture = Read(swapchain, getIndex.load(), getBuffer.load());
             if (picture)
-                ApplyToStreamlinePicture(swapchain, picture.Get(), queue.Get(), snapshot);
+            {
+                if (ApplyToStreamlinePicture(swapchain, picture.Get(), queue.Get(), snapshot) && !Local)
+                    edited.Publish(Util::RealObjectIdentity(picture.Get()));
+            }
             else if (!GameFgMayBeRunning())
                 ApplyToStreamlinePassthrough(swapchain, queue.Get(), snapshot);
             else
@@ -155,13 +158,15 @@ template <bool Local> struct Hooks
 
     static HRESULT BeforePresent(IDXGISwapChain* swapchain, UINT interval, UINT flags, bool& skip)
     {
-        Apply(swapchain, flags, skip);
+        EditedPresent edited;
+        Apply(swapchain, flags, skip, edited);
         return originalPresent.load()(swapchain, interval, flags, skip);
     }
     static HRESULT BeforePresent1(IDXGISwapChain* swapchain, UINT interval, UINT flags,
                                   const DXGI_PRESENT_PARAMETERS* parameters, bool& skip)
     {
-        Apply(swapchain, flags, skip);
+        EditedPresent edited;
+        Apply(swapchain, flags, skip, edited);
         return originalPresent1.load()(swapchain, interval, flags, parameters, skip);
     }
     static HRESULT CreateForHwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,

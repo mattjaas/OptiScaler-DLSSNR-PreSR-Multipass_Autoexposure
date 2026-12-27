@@ -9,6 +9,7 @@
 #include "dlssnr/DlssNr.h"
 #include "dlssnr/DlssNr_ExposureScan.h"
 #include "dlssnr/DlssNr_SuperiorScaling.h"
+#include "dlssnr/DlssNr_StreamlinePicture.h"
 #include <upscalers/dlss/DLSSFeature_Dx12.h>
 #include <shaders/output_scaling/OS_Dx12.h>
 
@@ -1214,6 +1215,17 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCom
         if (cfg.DLSSEnabled.value_or_default() && NVNGXProxy::D3D12_EvaluateFeature() != nullptr)
         {
             LOG_DEBUG("Passthrough to native DLSS EvaluateFeature for handle {}", handleId);
+
+            if (feature == NVSDK_NGX_Feature_FrameGeneration && state.activeFgNvngx == FGNvngxReplacement::None &&
+                DlssNr::StreamlinePicture::EditedPresent::Current())
+            {
+                DlssNr::StreamlinePicture::ScopedHudless guard(InParameters, Util::RealObjectIdentity,
+                                                               NVSDK_NGX_Result_Success);
+                static std::atomic_bool logged = false;
+                if (guard.Active() && !logged.exchange(true))
+                    LOG_INFO("Finished Picture: native DLSS-G using edited backbuffer without pre-NR HUDLess");
+                return NVNGXProxy::D3D12_EvaluateFeature()(InCmdList, InFeatureHandle, InParameters, InCallback);
+            }
 
             if (nrUpscale)
                 DlssNr::EvaluateBeforeUpscale(InCmdList, InParameters, nullptr, 0, rayReconstruction, handleId);

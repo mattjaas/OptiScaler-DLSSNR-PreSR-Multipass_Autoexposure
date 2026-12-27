@@ -2,9 +2,67 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include <atomic>
 
 namespace DlssNr::StreamlinePicture
 {
+// Publish only while the native plugin consumes the edited application picture. Its NGX call
+// can be on another thread. Never wait for another Present, or keep a swapchain reference.
+class EditedPresent
+{
+    inline static std::atomic<IUnknown*> current { nullptr };
+    bool published = false;
+
+  public:
+    EditedPresent() = default;
+    EditedPresent(const EditedPresent&) = delete;
+    EditedPresent& operator=(const EditedPresent&) = delete;
+    void Publish(IUnknown* identity)
+    {
+        IUnknown* empty = nullptr;
+        if (identity && !published)
+            published = current.compare_exchange_strong(empty, identity);
+    }
+    ~EditedPresent()
+    {
+        if (published)
+            current.store(nullptr);
+    }
+    static IUnknown* Current() { return current.load(); }
+};
+
+// The game's HUD-less texture predates NR. Comparing it to the edited backbuffer can
+// classify moving scene detail as UI. Use the backbuffer alone for this evaluation,
+// leaving the game's explicit UI, depth, motion and subsequent uses of its block intact.
+template <class Parameters, class Identity, class Result>
+class ScopedHudless
+{
+    Parameters* params;
+    ID3D12Resource* saved = nullptr;
+
+  public:
+    ScopedHudless(Parameters* block, Identity identity, Result success) : params(block)
+    {
+        auto* edited = EditedPresent::Current();
+        if (!edited || !params)
+            return;
+        ID3D12Resource *back = nullptr, *hudless = nullptr;
+        if (params->Get("DLSSG.Backbuffer", &back) != success || !back || identity(back) != edited ||
+            params->Get("DLSSG.HUDLess", &hudless) != success || !hudless || identity(hudless) == edited)
+            return;
+        saved = hudless;
+        params->Set("DLSSG.HUDLess", static_cast<ID3D12Resource*>(nullptr));
+    }
+    ScopedHudless(const ScopedHudless&) = delete;
+    ScopedHudless& operator=(const ScopedHudless&) = delete;
+    ~ScopedHudless()
+    {
+        if (saved)
+            params->Set("DLSSG.HUDLess", saved);
+    }
+    bool Active() const { return saved != nullptr; }
+};
+
 // Streamline's before-hook ABI (sl.api/internal.h). These access the app-facing FG buffers.
 using GetIndex = UINT (*)(IDXGISwapChain*, bool&);
 using GetBuffer = HRESULT (*)(IDXGISwapChain*, UINT, REFIID, void**, bool&);
