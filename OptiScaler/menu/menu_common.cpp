@@ -4289,7 +4289,8 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
             LOG_INFO("[FG timings] {}", enabled ? "started" : "stopped");
         }
         ImGui::EndDisabled();
-        ShowHelpMarker("Logs GPU Copy, VideoEncode, NVENC, known capture apps and overlays about every two seconds "
+        ShowHelpMarker("Logs device GPU load, per-engine usage, active GPU process names and PIDs, NVENC, "
+                       "known capture apps and overlays about every two seconds "
                        "even with the menu closed. A running app alone does not prove recording. Reflex timings "
                        "require game markers. Compare Streamline, Reflex input, output and driver status with FG off "
                        "and on in the same scene. Turn off to stop monitoring.");
@@ -4319,6 +4320,17 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
         ShowHelpMarker("Experimental. Requires Bypass Reflex Sleep, D3D Reflex output and native DLSS-G. "
                        "Moves some waiting before simulation to reduce input lag. Backs off if GPU gaps grow. "
                        "May affect FPS or pacing. Missing timings leave full bypass active. This session only.");
+        bool v2 = FgDiagnostics::AdaptiveV2(FgDiagnostics::SleepEpoch());
+        ImGui::BeginDisabled(!v2 && (!adaptive || !canPace));
+        if (ImGui::Checkbox("Adaptive CPU wait V2", &v2))
+        {
+            FgDiagnostics::SelectSleep(bypass, adaptive, v2);
+            LOG_INFO("[FG Reflex] Adaptive variant {}", v2 ? "V2" : "V1");
+        }
+        ImGui::EndDisabled();
+        ShowHelpMarker("Requires Adaptive CPU wait. Uses simulation-to-GPU timing to schedule the next frame and "
+                       "backs off on slow frames. May affect FPS and pacing. Uncheck for the original V1. "
+                       "V2 needs simulation markers. Missing data leaves full bypass active.");
         if (adaptive && !canPace)
             ImGui::TextWrapped("Adaptive wait inactive. Full bypass remains enabled.");
         if (enabled)

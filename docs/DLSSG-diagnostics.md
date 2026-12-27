@@ -36,7 +36,7 @@ the D3D Reflex output's Sleep path. Other intercepted bypass calls still return
 immediately. Missing FG telemetry or sustained missing timing data leaves full bypass.
 
 The controller polls NVAPI frame history at most once per 160 ms while active.
-It learns the GPU's non-active fraction over three batches with no added wait.
+The original V1 learns the GPU's non-active fraction over three batches with no added wait.
 It gradually shifts waiting to the Sleep call before simulation, using a Windows
 high-resolution timer without spinning. It reduces the delay when GPU gaps grow
 or Present has little remaining wait. The requested delay is bounded by 60% of
@@ -51,6 +51,25 @@ Present and the intervals from input sampling or simulation start to GPU render
 completion. Missing timestamps show n/a. These intervals exclude display latency.
 Check mouse response and frame pacing in motion too. A shorter Present alone
 does not prove an improvement. Revert to full bypass if throughput suffers.
+
+### Adaptive CPU wait V2
+
+Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Toggle **Adaptive CPU
+wait V2** to switch between V1 (unchecked) and V2 (checked). The options are
+session-only. Clearing either parent clears V2. Each change resets timing history.
+
+V2 learns the baseline over four batches, then schedules the next release relative
+to the previous one. It targets a simulation-to-GPU-end interval of about 2.1
+rendered frames. It uses small timing adjustments, compensates for observed timer
+overshoot and shortens the wait when GPU gaps or peak times rise. Requests are
+limited to 82% of the estimated period and 19 ms. Missing simulation markers
+disable the extra wait. The target does not guarantee a particular latency or FPS.
+
+Compare V1/V2/V2/V1 with the same camera and settings. Allow 6 seconds to settle
+and record 20 seconds per segment. The log shows `variant` and the nearest-rank
+GPU frame P99 in each reporting window. With fewer than 100 samples this is the
+maximum. This is a render completion interval, not a displayed frame interval.
+Compare actual displayed FPS, camera motion and mouse response as well.
 
 ## Reflex
 
@@ -82,15 +101,22 @@ library references and thread. No worker, timer, process scan or counter query r
 by default. The existing Reflex enable check is unchanged.
 
 - Apps lists recognised recording, overlay and monitoring programs with PIDs.
-  Modules lists known DLLs loaded in the game. Neither proves recording. Only
-  allowlisted names are logged. Other clients are shown by PID. No screen pixels,
-  window titles or paths are collected.
+  Modules lists known DLLs loaded in the game. Neither proves recording.
+  While logging, GPU clients may appear by executable basename and PID. No screen
+  pixels, window titles or paths are collected. Review logs before sharing.
+- GPU processes ranks up to ten PIDs by their busiest engine on the primary
+  adapter, including usage of at least 0.1%. 3D and Compute show separate
+  physical GPU and engine indices. Each shows game and other usage on that
+  engine. Other clients at or above 0.5% are listed individually. Components
+  running inside the game share its PID. Missing counters appear as n/a.
+  Engines can overlap. Do not add their percentages or subtract one from NVML.
 - Copy and VideoEncode use Windows GPU Engine counters on the primary adapter.
   Each shows the busiest engine after summing clients on that engine. Client
   percentages sum across engines and can exceed 100%. Small unknown clients
   below 1% are omitted from the breakdown. Missing counters appear as n/a.
 - NVIDIA indices are NVML device indices, which can differ from Windows numbering.
-  GPU and NVENC usage are driver samples with independent averaging periods.
+  NVML GPU represents the entire device. GPU and NVENC usage are driver samples
+  with independent averaging periods, distinct from Windows engine counters.
   Sessions show encoder owners, resolution and average FPS when available.
   An encoder may be active for streaming or another application. Software recording
   can leave NVENC idle.

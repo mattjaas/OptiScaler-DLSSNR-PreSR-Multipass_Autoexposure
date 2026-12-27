@@ -37,6 +37,18 @@ int main()
     SelectSleep(true, true);
     if (!Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
         return 35;
+    if (AdaptiveV2(SleepEpoch()))
+        return 44;
+    const auto original = SleepEpoch();
+    SelectSleep(true, true, true);
+    if (!AdaptiveV2(SleepEpoch()) || !Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
+        return 45;
+    SelectSleep(true, true);
+    if (original == SleepEpoch() || AdaptiveV2(SleepEpoch()))
+        return 46;
+    SelectSleep(true, false, true);
+    if (Adaptive(SleepEpoch()) || AdaptiveV2(SleepEpoch()))
+        return 47;
     SelectSleep(false, true);
     if (Adaptive(SleepEpoch()) || BypassSleep(SleepEpoch()))
         return 36;
@@ -71,6 +83,43 @@ int main()
     budget.Update(20000, 21000, 500);
     if (budget.Plan(0))
         return 42;
+    AdaptiveBudgetV2 v2;
+    for (int i = 0; i < 4; ++i)
+        v2.Update(23000, 22000, 22000, 67000, 24000);
+    if (v2.Plan(0) != 0)
+        return 48;
+    // Controlled simulation: a 23 ms GPU cadence and a wall-clock Present
+    // absorbing the unused time. Test convergence, not measured game latency.
+    double shift = 0;
+    for (int batch = 0; batch < 35; ++batch)
+    {
+        v2.Update(23000, 22000, 22000 - shift, 67000 - shift, 24000);
+        for (int i = 0; i < 7; ++i)
+        {
+            double wait = v2.Plan(23000 - shift);
+            if (wait < 0 || wait > 19000 || wait > shift + 351)
+                return 49;
+            shift = wait;
+        }
+    }
+    if (shift < 17500 || shift > 18900 || v2.Plan(27000) || v2.Plan(NAN))
+        return 50;
+    v2.ObserveWake(10000, 10200);
+    if (v2.overshoot != 40)
+        return 51;
+    v2.Update(24000, 22000, 7000, 52000, 28000);
+    if (v2.Plan(10000) >= 12500)
+        return 52;
+    v2.Update(23000, 22000, 15000, 0, 24000);
+    if (v2.Plan(1) || v2.warmup)
+        return 53;
+    FrameTimes times;
+    if (times.P99Ms() != -1)
+        return 54;
+    for (unsigned i = 100; i; --i)
+        times.Add(i * 1000);
+    if (times.P99Ms() != 99)
+        return 55;
     generation.fetch_add(1);
     struct Driver
     {
@@ -113,6 +162,14 @@ int main()
     sample.Read(adapter, L"pid_5_luid_0x0_0x2a_phys_0_eng_3_engtype_VideoEncode", 102);
     if (sample.encode.Peak() != 100)
         return 24;
+    sample.Read(adapter, L"pid_4_luid_0x0_0x2a_phys_0_eng_1_engtype_3D", 2);
+    sample.Read(adapter, L"pid_4_luid_0x0_0x2a_phys_0_eng_2_engtype_Compute_0", 40);
+    sample.Read(adapter, L"pid_4_luid_0x0_0x2a_phys_0_eng_3_engtype_Compute_1", 15);
+    sample.Read(adapter, L"pid_4_luid_0x0_0x2b_phys_0_eng_4_engtype_3D", 99);
+    if (sample.graphics.at({0, 1}).Usage(3) != 78 || sample.graphics.at({0, 1}).Others(3) != 2 ||
+        sample.compute.size() != 2 || sample.compute.at({0, 2}).Others(3) != 40 ||
+        sample.busiest.at(4).value != 40 || sample.graphics.size() != 1)
+        return 56;
     generation.fetch_add(1);
     if (!Enabled())
         return 2;
@@ -149,5 +206,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive budget, Sleep bypass, Reflex stages, missing data, capture, history and GPU gaps\n";
+    std::cout << "PASS: adaptive V1/V2, P99, Sleep bypass, Reflex, GPU clients, history and GPU gaps\n";
 }

@@ -26,6 +26,7 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
         double start = 0, poll = 0;
         History history;
         Window window;
+        FrameTimes times;
         NV_LATENCY_RESULT_PARAMS report {};
     };
     static Capture capture;
@@ -50,6 +51,7 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
         capture.poll = now - 250;
         capture.history = {};
         capture.window = {};
+        capture.times.count = 0;
     }
 
     if (now < capture.start)
@@ -67,7 +69,7 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
     report.version = NV_LATENCY_RESULT_PARAMS_VER;
     const auto status = ReflexHooks::nvapiGetLatency(device, &report);
     if (status == NVAPI_OK)
-        capture.history.Read(report.frameReport, w);
+        capture.history.Read(report.frameReport, w, &capture.times);
     if (now - capture.start < 2000)
         return;
 
@@ -94,12 +96,16 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
         "Gaps in render {} ms | between renders {} ms\n"
         "CPU sim {} ms | submit {} ms | Present {} ms\n"
         "Reflex Sleep {} ms ({} calls) | interval {} us | Bypass={} skipped={}\n"
-        "Adaptive={} wait {} ms ({} samples) | Sim to GPU end {} ms | Input to GPU end {} ms",
+        "Adaptive={} wait {} ms ({} samples) | Sim to GPU end {} ms | Input to GPU end {} ms | "
+        "variant={} | GPU frame P99 {} ms",
         mode, fg.stateSeen.load() ? std::to_string(fg.presented.load()) : "n/a", w.frames, ms(w.gpuFrame),
         ms(w.active), ms(w.fg), ms(w.internalGap), ms(w.between), ms(w.simulation), ms(w.submit), ms(w.present),
         ms(w.sleep), w.sleep.n, output.known ? std::to_string(output.interval) : "n/a",
         BypassSleep(epoch) ? "ON" : "OFF", skipped - capture.skipBase,
-        Adaptive(epoch) ? "ON" : "OFF", ms(w.adaptiveWait), w.adaptiveWait.n, ms(w.simToGpuEnd), ms(w.inputToGpuEnd));
+        Adaptive(epoch) ? "ON" : "OFF", ms(w.adaptiveWait), w.adaptiveWait.n, ms(w.simToGpuEnd), ms(w.inputToGpuEnd),
+        AdaptiveV2(epoch) ? "V2" : Adaptive(epoch) ? "V1" : BypassSleep(epoch) ? "Bypass" : "Native",
+        capture.times.count ? std::format("{:.2f}", capture.times.P99Ms()) : "n/a");
+    capture.times.count = 0;
     capture.skipBase = skipped;
     if (generation.load() == session && SleepEpoch() == epoch)
     {
@@ -132,6 +138,7 @@ struct Reflex::Pacer
     unsigned multiplier = 0;
     double lastReturn = 0, lastPoll = 0, lastValid = 0;
     FgDiagnostics::AdaptiveBudget budget;
+    FgDiagnostics::AdaptiveBudgetV2 v2;
     FgDiagnostics::History history;
     NV_LATENCY_RESULT_PARAMS report {};
 
@@ -147,6 +154,7 @@ struct Reflex::Pacer
         multiplier = fg;
         lastReturn = lastPoll = lastValid = 0;
         budget = {};
+        v2 = {};
         history = {};
     }
 
@@ -157,6 +165,7 @@ struct Reflex::Pacer
             Reset(next, fg);
         if (!timer)
             return -1;
+        const bool useV2 = FgDiagnostics::AdaptiveV2(next);
         if (!lastPoll || now - lastPoll >= 160)
         {
             lastPoll = now;
@@ -168,14 +177,22 @@ struct Reflex::Pacer
             if (w.frames && w.active.n == w.frames && w.gpuFrame.n == w.frames && w.present.n == w.frames)
             {
                 lastValid = now;
-                budget.Update(w.gpuFrame.sum / w.frames, w.active.sum / w.frames, w.present.sum / w.frames);
+                if (useV2)
+                    v2.Update(w.gpuFrame.sum / w.frames, w.active.sum / w.frames, w.present.sum / w.frames,
+                              w.simToGpuEnd.n == w.frames ? w.simToGpuEnd.sum / w.frames : 0, w.gpuFrame.peak);
+                else
+                    budget.Update(w.gpuFrame.sum / w.frames, w.active.sum / w.frames, w.present.sum / w.frames);
             }
             else if (now - lastValid > 350)
+            {
                 budget = {};
+                v2 = {};
+            }
         }
 
         const double start = Util::MillisecondsNow();
-        const double us = budget.Plan((start - lastReturn) * 1000);
+        const double elapsed = (start - lastReturn) * 1000;
+        const double us = useV2 ? v2.Plan(elapsed) : budget.Plan(elapsed);
         lastReturn = start;
         if (us < 250 || next != FgDiagnostics::SleepEpoch())
             return 0;
@@ -189,7 +206,10 @@ struct Reflex::Pacer
         {
             CancelWaitableTimer(timer);
             budget = {};
+            v2 = {};
         }
+        else if (useV2)
+            v2.ObserveWake(us, (lastReturn - start) * 1000);
         return (lastReturn - start) * 1000;
     }
 };

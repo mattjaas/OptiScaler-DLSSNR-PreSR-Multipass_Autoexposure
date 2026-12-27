@@ -49,9 +49,37 @@ struct Engines
     }
 };
 
+// Keep clients on separate physical engines. Parallel engines do not share
+// a percentage denominator, so never sum them into an adapter utilisation.
+struct EngineClients
+{
+    std::map<unsigned, double> busy;
+    double Usage(unsigned pid) const
+    {
+        auto it = busy.find(pid);
+        return it == busy.end() ? 0 : it->second;
+    }
+    double Others(unsigned game) const
+    {
+        double result = 0;
+        for (auto [pid, value] : busy)
+            if (pid != game)
+                result += value;
+        return result;
+    }
+};
+using ClientGroups = std::map<std::pair<unsigned, unsigned>, EngineClients>;
+
 struct Sample
 {
+    struct Activity
+    {
+        double value = 0;
+        std::string type;
+    };
+    std::map<unsigned, Activity> busiest;
     Engines copy, encode;
+    ClientGroups graphics, compute;
     void Read(LUID adapter, const wchar_t* instance, double value)
     {
         if (!instance || !std::isfinite(value) || value < 0 || (!adapter.HighPart && !adapter.LowPart))
@@ -62,10 +90,28 @@ struct Sample
                       &physical, &index, type, static_cast<unsigned>(_countof(type))) != 6 ||
             high != static_cast<unsigned>(adapter.HighPart) || low != adapter.LowPart)
             return;
+        if (value > 0 && value > busiest[pid].value)
+        {
+            std::string label;
+            for (auto c : type)
+            {
+                if (!c)
+                    break;
+                label += c >= 32 && c < 127 ? static_cast<char>(c) : '?';
+            }
+            busiest[pid] = { value, label };
+        }
         if (!_wcsicmp(type, L"Copy"))
             copy.Add(physical, index, pid, value);
         if (!_wcsicmp(type, L"VideoEncode"))
             encode.Add(physical, index, pid, value);
+        const bool is3D = !_wcsicmp(type, L"3D");
+        if (is3D || !_wcsnicmp(type, L"Compute", 7) || !_wcsicmp(type, L"CUDA"))
+        {
+            auto& engine = (is3D ? graphics : compute)[{ physical, index }];
+            if (value > 0)
+                engine.busy[pid] += value;
+        }
     }
 };
 }

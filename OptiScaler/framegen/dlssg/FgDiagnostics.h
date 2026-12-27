@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -18,11 +19,13 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
+inline bool AdaptiveV2(uint64_t epoch) { return (epoch & 7) == 7; }
 // Single writer (menu). Advance even when returning to the same mode between frames.
-inline void SelectSleep(bool bypass, bool adaptive)
+inline void SelectSleep(bool bypass, bool adaptive, bool v2 = false)
 {
-    const auto next = (SleepEpoch() & ~uint64_t(3)) + 4;
-    sleepEpoch.store(next | (bypass ? (adaptive ? 3 : 1) : 0), std::memory_order_relaxed);
+    const auto next = (SleepEpoch() & ~uint64_t(7)) + 8;
+    const unsigned mode = !bypass ? 0 : !adaptive ? 1 : v2 ? 7 : 3;
+    sleepEpoch.store(next | mode, std::memory_order_relaxed);
 }
 
 template <typename Result, typename Call>
@@ -76,6 +79,25 @@ struct Window
     unsigned frames = 0;
 };
 
+struct FrameTimes
+{
+    std::array<uint32_t, 1024> values {};
+    unsigned count = 0;
+    void Add(uint32_t us)
+    {
+        if (us && us < 500000 && count < values.size())
+            values[count++] = us;
+    }
+    double P99Ms()
+    {
+        if (!count)
+            return -1;
+        auto p = values.begin() + (count * 99 + 99) / 100 - 1;
+        std::nth_element(values.begin(), p, values.begin() + count);
+        return *p / 1000.0;
+    }
+};
+
 struct History
 {
     uint64_t lastEnd = 0;
@@ -84,7 +106,7 @@ struct History
     // NVAPI returns a rolling history, oldest first. Seed with the last completed
     // frame to exclude reports preceding the switch. Ignore repeated and partial
     // reports. Frame IDs can restart when a game recreates its swapchain.
-    template <class Reports> void Read(const Reports& reports, Window& w)
+    template <class Reports> void Read(const Reports& reports, Window& w, FrameTimes* times = nullptr)
     {
         for (const auto& r : reports)
         {
@@ -102,6 +124,8 @@ struct History
             w.present.Span(r.presentStartTime, r.presentEndTime);
             if (r.gpuFrameTimeUs)
                 w.gpuFrame.Add(r.gpuFrameTimeUs);
+            if (times)
+                times->Add(r.gpuFrameTimeUs);
             if (r.gpuActiveRenderTimeUs && r.gpuActiveRenderTimeUs <= end - start)
             {
                 w.active.Add(r.gpuActiveRenderTimeUs);
@@ -156,6 +180,63 @@ struct AdaptiveBudget
         // Present can consume the entire period before the first wait. Allow one
         // ramp step to move that boundary, but skip frames that are already late.
         return std::min(delay, period + 800 - sinceLastReturn);
+    }
+};
+
+// V2 targets a release time relative to the preceding simulation, using
+// simulation-to-render completion as feedback. All times are microseconds.
+struct AdaptiveBudgetV2
+{
+    unsigned warmup = 0;
+    double baseline = 0, period = 0, correction = 0, overshoot = 0;
+
+    void Update(double frame, double active, double present, double simToEnd, double peak)
+    {
+        if (!(frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
+              present >= 0 && present <= 2 * frame && simToEnd >= active && simToEnd <= 8 * frame &&
+              peak >= frame - 1 && peak < 500000))
+        {
+            *this = {};
+            return;
+        }
+        const double gap = 1 - active / frame;
+        if (warmup < 4)
+        {
+            baseline += std::min(gap, 0.06) * 0.25;
+            ++warmup;
+            return;
+        }
+        const double estimate = active / (1 - baseline);
+        // Follow a faster scene immediately. Filter isolated slow frames.
+        period = period == 0 ? estimate : std::min(estimate, period + 0.35 * (estimate - period));
+        const double excess = gap - baseline;
+        const double error = simToEnd - 2.10 * period;
+        const double step = std::min(350.0, period * 0.015);
+        if (excess > 0.025 || present < 900 || peak > 1.17 * period)
+        {
+            correction = -std::min(period * 0.12, std::max(500.0, excess * period));
+            return;
+        }
+        // Small phase changes spread over multiple frames avoid a large
+        // one-frame stall. Stop growing the queue correction near the target.
+        double target = std::clamp(error * 0.035, -2 * step, step);
+        if (excess > 0.007 || peak > 1.10 * period || present < 1800)
+            target = std::min(target, -0.5 * step);
+        correction += (target < correction ? 0.75 : 0.40) * (target - correction);
+    }
+
+    double Plan(double sinceLastReturn) const
+    {
+        if (!(period > 0 && sinceLastReturn >= 0 && sinceLastReturn < 100000))
+            return 0;
+        const double remaining = period + correction - overshoot - sinceLastReturn;
+        return std::clamp(remaining, 0.0, std::min(19000.0, period * 0.82));
+    }
+
+    void ObserveWake(double requested, double elapsed)
+    {
+        if (elapsed >= requested && elapsed - requested < 2000)
+            overshoot += 0.2 * (std::min(500.0, elapsed - requested) - overshoot);
     }
 };
 

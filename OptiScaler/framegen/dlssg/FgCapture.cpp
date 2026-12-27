@@ -98,6 +98,21 @@ void Describe(std::ostream& out, const Engines& engines, const Apps& apps)
             out << " " << Client(apps, pid) << "=" << usage << "%";
 }
 
+void DescribeClients(std::ostream& out, const char* type, const ClientGroups& groups, const Apps& apps)
+{
+    const unsigned game = GetCurrentProcessId();
+    if (groups.empty())
+        out << " | " << type << "=n/a";
+    for (const auto& [key, engine] : groups)
+    {
+        out << " | " << type << "[" << key.first << "." << key.second << "] game=" << engine.Usage(game)
+            << "% others=" << engine.Others(game) << "%";
+        for (auto [pid, value] : engine.busy)
+            if (pid != game && value >= 0.5)
+                out << " " << Client(apps, pid) << "=" << value << "%";
+    }
+}
+
 struct Nvidia
 {
     // NVML nvmlEncoderSessionInfo_t ABI. Keep NVML optional on non-NVIDIA systems.
@@ -145,7 +160,7 @@ struct Nvidia
             }
             Rates rates {};
             if (utilization && !utilization(handle, &rates))
-                out << " GPU=" << rates.gpu << "%";
+                out << " NVML GPU=" << rates.gpu << "% (device)";
             unsigned busy = 0, period = 0;
             if (encoder && !encoder(handle, &busy, &period))
                 out << " NVENC=" << busy << "%";
@@ -168,7 +183,7 @@ struct Nvidia
     }
 };
 
-Apps Processes(std::ostream& out)
+Apps Processes(std::ostream& out, const Sample& sample)
 {
     Apps apps;
     auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -185,6 +200,7 @@ Apps Processes(std::ostream& out)
         out << "n/a";
         return apps;
     }
+    bool found = false;
     do
     {
         if (auto match = KnownProcess(entry.szExeFile))
@@ -192,13 +208,40 @@ Apps Processes(std::ostream& out)
             std::string name;
             while (*match)
                 name += static_cast<char>(*match++);
-            out << (apps.empty() ? "" : ",") << name << "#" << entry.th32ProcessID;
+            out << (found ? "," : "") << name << "#" << entry.th32ProcessID;
+            found = true;
             apps.emplace(entry.th32ProcessID, name);
         }
+        else if (sample.busiest.count(entry.th32ProcessID))
+        {
+            char name[MAX_PATH * 4] {};
+            if (WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, -1, name, sizeof(name), nullptr, nullptr))
+                apps.emplace(entry.th32ProcessID, name);
+        }
     } while (Process32NextW(snapshot, &entry));
-    if (apps.empty())
+    if (!found)
         out << "none";
     return apps;
+}
+
+void DescribeProcesses(std::ostream& out, const Sample& sample, const Apps& apps)
+{
+    using Item = std::pair<unsigned, Sample::Activity>;
+    std::vector<Item> ranked(sample.busiest.begin(), sample.busiest.end());
+    std::sort(ranked.begin(), ranked.end(), [](const Item& a, const Item& b) {
+        return a.second.value > b.second.value;
+    });
+    out << " | GPU processes (busiest engine)";
+    unsigned shown = 0;
+    for (const auto& [pid, activity] : ranked)
+    {
+        if (activity.value < 0.1 || shown == 10)
+            break;
+        out << " " << Client(apps, pid) << "/" << activity.type << "=" << activity.value << "%";
+        ++shown;
+    }
+    if (!shown)
+        out << " n/a or below 0.1%";
 }
 
 void Modules(std::ostream& out)
@@ -268,7 +311,7 @@ void Run(const Job& job)
             break;
         std::ostringstream out;
         out << std::fixed << std::setprecision(1) << "Apps=";
-        auto apps = Processes(out);
+        auto apps = Processes(out, sample);
         out << " | Modules=";
         Modules(out);
         if (!job.Current())
@@ -279,6 +322,9 @@ void Run(const Job& job)
         Describe(out, sample.encode, apps);
         out << " |";
         nv.Report(out, apps);
+        DescribeProcesses(out, sample, apps);
+        DescribeClients(out, "3D", sample.graphics, apps);
+        DescribeClients(out, "Compute", sample.compute, apps);
         Publish(job, out.str());
     }
 }
