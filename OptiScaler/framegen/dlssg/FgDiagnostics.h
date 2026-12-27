@@ -12,6 +12,22 @@ namespace FgDiagnostics
 inline std::atomic<uint64_t> generation { 0 };
 inline bool Enabled() { return (generation.load(std::memory_order_relaxed) & 1) != 0; }
 
+// Separate from logging so an A/B switch does not restart the capture worker.
+inline std::atomic<uint64_t> sleepEpoch { 0 };
+inline std::atomic<uint64_t> skippedSleeps { 0 };
+inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
+inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
+
+template <typename Result, typename Call>
+Result RunD3DSleep(uint64_t epoch, Result success, Call call)
+{
+    if (!BypassSleep(epoch))
+        return call();
+    if (Enabled())
+        skippedSleeps.fetch_add(1, std::memory_order_relaxed);
+    return success;
+}
+
 // The game may only set this at startup, before the user opens the diagnostics card.
 enum class StreamlineMode : uint8_t { Unknown, Off, On, Boost };
 inline std::atomic<StreamlineMode> gameStreamline { StreamlineMode::Unknown };
@@ -96,6 +112,7 @@ struct Display
 {
     std::mutex mutex;
     uint64_t session = 0;
+    uint64_t sleepModeEpoch = 0;
     double updated = 0;
     std::string text;
 };

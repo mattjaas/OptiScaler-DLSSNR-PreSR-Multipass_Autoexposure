@@ -13,13 +13,14 @@ namespace
 // Called only for real D3D Reflex. No GPU queries, fences or waits. Poll after
 // Sleep or a simulation marker so games without one of the two are covered.
 void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode output, NvAPI_Status setResult,
-                    decltype(&NvAPI_D3D_GetSleepStatus) getStatus)
+                    decltype(&NvAPI_D3D_GetSleepStatus) getStatus, uint64_t epoch)
 {
     using namespace FgDiagnostics;
     struct Capture
     {
         std::mutex mutex;
         uint64_t session = 0;
+        uint64_t sleepModeEpoch = 0, skipBase = 0;
         IUnknown* source = nullptr; // identity only
         int multiplier = -1;
         double start = 0, poll = 0;
@@ -30,15 +31,17 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
     static Capture capture;
     std::unique_lock lock(capture.mutex, std::try_to_lock);
     const auto session = generation.load(std::memory_order_relaxed);
-    if (!lock || !(session & 1) || !device)
+    if (!lock || !(session & 1) || !device || epoch != SleepEpoch())
         return;
     const auto& fg = DlssgTelemetry::Get();
     const bool known = fg.optionsSeen.load(std::memory_order_acquire) && fg.result.load() == 0;
     const int multiplier = !known ? -1 : fg.active.load() ? int(fg.sent.load()) + 1 : 0;
     const double now = Util::MillisecondsNow();
     if (capture.session != session || capture.source != device || capture.multiplier != multiplier ||
-        now - capture.poll > 1500)
+        capture.sleepModeEpoch != epoch || now - capture.poll > 1500)
     {
+        capture.sleepModeEpoch = epoch;
+        capture.skipBase = skippedSleeps.load(std::memory_order_relaxed);
         capture.session = session;
         capture.source = device;
         capture.multiplier = multiplier;
@@ -82,21 +85,25 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
     const auto ms = [](const Metric& m) { return m.n ? std::format("{:.2f}", m.MeanMs()) : std::string("n/a"); };
     const auto mode = multiplier < 0 ? std::string("unknown") : multiplier == 0 ? std::string("off")
                                                                               : std::format("{}x", multiplier);
+    const auto skipped = skippedSleeps.load(std::memory_order_relaxed);
     const auto text = std::format(
         "DLSS-G setting {} | last presented {} | {} reports\n"
         "GPU frame {} ms | active {} ms | FG {} ms\n"
         "Gaps in render {} ms | between renders {} ms\n"
         "CPU sim {} ms | submit {} ms | Present {} ms\n"
-        "Reflex Sleep {} ms ({} calls) | interval {} us",
+        "Reflex Sleep {} ms ({} calls) | interval {} us | Bypass={} skipped={}",
         mode, fg.stateSeen.load() ? std::to_string(fg.presented.load()) : "n/a", w.frames, ms(w.gpuFrame),
         ms(w.active), ms(w.fg), ms(w.internalGap), ms(w.between), ms(w.simulation), ms(w.submit), ms(w.present),
-        ms(w.sleep), w.sleep.n, output.known ? std::to_string(output.interval) : "n/a");
-    if (generation.load() == session)
+        ms(w.sleep), w.sleep.n, output.known ? std::to_string(output.interval) : "n/a",
+        BypassSleep(epoch) ? "ON" : "OFF", skipped - capture.skipBase);
+    capture.skipBase = skipped;
+    if (generation.load() == session && SleepEpoch() == epoch)
     {
         auto& display = Latest();
         {
             std::lock_guard displayLock(display.mutex);
             display.session = session;
+            display.sleepModeEpoch = epoch;
             display.updated = now;
             display.text = text + "\nReflex " + reflex;
         }
@@ -256,12 +263,14 @@ void Reflex::sleep(std::optional<uint32_t> frame_id)
         ReflexHooks::nvapiSleep(device);
         return;
     }
-    const double start = Util::MillisecondsNow();
-    const auto result = ReflexHooks::nvapiSleep(device);
-    const double elapsed = Util::MillisecondsNow() - start;
-    RecordFgTiming(device, result == NVAPI_OK ? elapsed * 1000 : -1,
+    const auto epoch = FgDiagnostics::SleepEpoch();
+    const double start = FgDiagnostics::BypassSleep(epoch) ? 0 : Util::MillisecondsNow();
+    const auto result = ReflexHooks::nvapiSleep(device, epoch);
+    const double sleepUs = !FgDiagnostics::BypassSleep(epoch) && result == NVAPI_OK
+                               ? (Util::MillisecondsNow() - start) * 1000 : -1;
+    RecordFgTiming(device, sleepUs,
                    { sleep_mode_known, applied_enabled, sleep_mode.low_latency_boost, sleep_mode.minimum_interval_us },
-                   last_set_result, o_GetSleepStatus);
+                   last_set_result, o_GetSleepStatus, epoch);
 }
 
 void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
@@ -277,7 +286,7 @@ void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
         if (params.markerType == SIMULATION_START && FgDiagnostics::Enabled())
             RecordFgTiming(device ? device : target, -1,
                            { sleep_mode_known, applied_enabled, sleep_mode.low_latency_boost, sleep_mode.minimum_interval_us },
-                           last_set_result, o_GetSleepStatus);
+                           last_set_result, o_GetSleepStatus, FgDiagnostics::SleepEpoch());
     }
 }
 

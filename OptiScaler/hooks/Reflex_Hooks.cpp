@@ -181,7 +181,7 @@ NvAPI_Status ReflexHooks::hkNvAPI_D3D_Sleep(IUnknown* pDev)
         _lastSleepDev = pDev;
     }
 
-    return o_NvAPI_D3D_Sleep(pDev);
+    return nvapiSleep(pDev);
 }
 
 NvAPI_Status ReflexHooks::hkNvAPI_D3D_GetLatency(IUnknown* pDev, NV_LATENCY_RESULT_PARAMS* pGetLatencyParams)
@@ -871,7 +871,7 @@ ReflexHooks::Pre ReflexHooks::preSleep(IUnknown* pDev, bool game, NvAPI_Status* 
     // Streamline's own Sleep from inside the one below, counted as the game's (the game started Streamline itself)
     if (s_streamlineSleeping)
     {
-        *result = o_NvAPI_D3D_Sleep(pDev);
+        *result = nvapiSleep(pDev);
         return Pre::Taken;
     }
 

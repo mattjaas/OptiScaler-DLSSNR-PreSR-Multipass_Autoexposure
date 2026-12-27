@@ -16,6 +16,25 @@ int main()
     using namespace FgDiagnostics;
     if (Enabled())
         return 1;
+    int calls = 0;
+    auto sleep = [&] { return RunD3DSleep(SleepEpoch(), 0, [&] { ++calls; return -3; }); };
+    if (BypassSleep(SleepEpoch()) || sleep() != -3 || calls != 1)
+        return 30;
+    sleepEpoch.fetch_add(1);
+    if (sleep() != 0 || calls != 1 || skippedSleeps.load() != 0 || Enabled())
+        return 31;
+    generation.fetch_add(1);
+    if (sleep() != 0 || calls != 1 || skippedSleeps.load() != 1)
+        return 32;
+    const auto prior = SleepEpoch();
+    sleepEpoch.fetch_add(1);
+    if (sleep() != -3 || calls != 2 || skippedSleeps.load() != 1 || !Enabled())
+        return 33;
+    sleepEpoch.fetch_add(1);
+    if (prior == SleepEpoch() || !BypassSleep(SleepEpoch()))
+        return 34;
+    sleepEpoch.fetch_add(1);
+    generation.fetch_add(1);
     struct Driver
     {
         bool bLowLatencyMode = true, bUseGameSleep = false;
@@ -91,5 +110,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: Reflex stages, missing data, capture, opt-in, history and GPU gap arithmetic\n";
+    std::cout << "PASS: Sleep bypass, Reflex stages, missing data, capture, opt-in, history and GPU gap arithmetic\n";
 }

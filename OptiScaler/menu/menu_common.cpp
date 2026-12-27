@@ -4293,12 +4293,24 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
                        "even with the menu closed. A running app alone does not prove recording. Reflex timings "
                        "require game markers. Compare Streamline, Reflex input, output and driver status with FG off "
                        "and on in the same scene. Turn off to stop monitoring.");
+        bool bypass = FgDiagnostics::BypassSleep(FgDiagnostics::SleepEpoch());
+        ImGui::BeginDisabled(!bypass && state.api != DX12 && state.api != DX11);
+        if (ImGui::Checkbox("Bypass Reflex Sleep", &bypass))
+        {
+            FgDiagnostics::sleepEpoch.fetch_add(1);
+            LOG_INFO("[FG Reflex] Bypass Reflex Sleep {}", bypass ? "ON" : "OFF");
+        }
+        ImGui::EndDisabled();
+        ShowHelpMarker("Experimental, this session only. Skips intercepted D3D Reflex Sleep calls even with logging "
+                       "or FG off. Keeps markers and Reflex settings. May increase latency, affect frame pacing or "
+                       "disable a Reflex FPS cap. Turn off to restore normal Sleep.");
         if (enabled)
         {
             ImGui::TextWrapped("%s", FgCapture::Status().c_str());
             auto& display = FgDiagnostics::Latest();
             std::lock_guard lock(display.mutex);
-            if (display.session != FgDiagnostics::generation.load() || Util::MillisecondsNow() - display.updated > 4000)
+            if (display.session != FgDiagnostics::generation.load() ||
+                display.sleepModeEpoch != FgDiagnostics::SleepEpoch() || Util::MillisecondsNow() - display.updated > 4000)
                 ImGui::TextWrapped("Waiting for D3D Reflex Sleep or simulation markers. No current sample.");
             else
                 ImGui::TextWrapped("%s", display.text.c_str());

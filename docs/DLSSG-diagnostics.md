@@ -11,6 +11,22 @@ settle before comparing windows. Save the lines containing `[FG timings]` from
 `OptiScaler.log` at Info level together with the corresponding `[FG capture]` lines.
 Record displayed FPS separately.
 
+## Bypass Reflex Sleep
+
+**Bypass Reflex Sleep** in the same card is an independent, experimental D3D11/D3D12
+switch. It starts off at launch and is never saved to a profile. While on, intercepted
+NVAPI D3D Sleep calls return success without calling the driver. This applies even
+when logging or FG is off. It leaves SetSleepMode, markers, Vulkan and other wait
+mechanisms alone. It can increase input latency, disturb pacing or remove a cap
+implemented via Reflex Sleep. Turn it off after testing.
+
+Keep FG and the scene fixed. Enable timing logs and compare bypass off, on, then
+off for 20 seconds each. Wait for fresh timing windows after each change. The
+timing report resets on toggle, while the capture worker continues. `Bypass=ON`
+shows the setting. `skipped` counts intercepted D3D calls skipped across the process
+since the previous report or reset, including the initial warmup. A zero count
+does not confirm a bypass took place. Skipped calls contribute no Sleep duration.
+
 ## Reflex
 
 Each timing window includes a separate `[FG Reflex]` snapshot. These are the latest

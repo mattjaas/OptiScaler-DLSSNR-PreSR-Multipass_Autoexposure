@@ -7,6 +7,7 @@
 #include "Hook_Utils.h"
 #include "low_latency/ll_util.h"
 #include <native/XefgReflexRule.h>
+#include <framegen/dlssg/FgDiagnostics.h>
 
 namespace lloutput
 {
@@ -175,9 +176,11 @@ class ReflexHooks
     {
         return o_NvAPI_D3D_SetSleepMode != nullptr ? o_NvAPI_D3D_SetSleepMode(pDev, pParams) : NVAPI_NO_IMPLEMENTATION;
     }
-    static NvAPI_Status nvapiSleep(IUnknown* pDev)
+    static NvAPI_Status nvapiSleep(IUnknown* pDev, uint64_t epoch = FgDiagnostics::SleepEpoch())
     {
-        return o_NvAPI_D3D_Sleep != nullptr ? o_NvAPI_D3D_Sleep(pDev) : NVAPI_NO_IMPLEMENTATION;
+        if (!o_NvAPI_D3D_Sleep)
+            return NVAPI_NO_IMPLEMENTATION;
+        return FgDiagnostics::RunD3DSleep(epoch, NVAPI_OK, [pDev] { return o_NvAPI_D3D_Sleep(pDev); });
     }
     static NvAPI_Status nvapiSetLatencyMarker(IUnknown* pDev, NV_LATENCY_MARKER_PARAMS* pParams)
     {
