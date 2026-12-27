@@ -91,7 +91,7 @@ static void Keys()
               !mixed.count("NativeMotionProfile") && !mixed.count("NativeMotion"),
           "another game's profile: this game's Optical F5Low tuning, the profile's look");
     Check(!IsKept("Enabled") && !IsKept("MultiViewScreens") && !IsKept("ToggleKey") && !IsKept("DisplayPaperWhiteNits") && !IsKept("HoldFrame") &&
-              !IsKept("NativeDebugView") && !IsKept("Compare"),
+              !IsKept("NativeDebugView") && !IsKept("Compare") && !IsKept("HideIndicators"),
           "the player's own and session keys left out");
     Check(!IsKept("Unknown"), "unknown key left out");
 

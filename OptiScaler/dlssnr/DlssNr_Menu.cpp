@@ -3,6 +3,7 @@
 
 #include "DlssNr.h"
 #include "DlssNr_ExposureScan.h"
+#include "DlssNr_Indicator.h"
 #include "DlssNr_LookPresets.h"
 #include "DlssNr_NativeBlend.h"
 #include "DlssNr_Profiles.h"
@@ -4991,6 +4992,24 @@ static void RenderDebugPage(Config* config, float menuResScale)
 
     if (NrCard card("Debug view##card", menuResScale); card.IsOpen())
     {
+        const bool available = NrIndicator::available.load();
+        ImGui::BeginDisabled(!available);
+        bool hide = config->DlssNrHideIndicators.value_or_default();
+        if (ImGui::Checkbox("Hide NR and private DLSS indicators", &hide))
+            config->DlssNrHideIndicators = hide;
+        ImGui::EndDisabled();
+        HelpMarker("Hides NVIDIA text for Neural Rendering and its private DLSS SR. The game's DLSS, Ray "
+                   "Reconstruction and Frame Generation keep their own settings. Save and restart the game if "
+                   "the runtime reads this setting only at startup.");
+        if (!available)
+            ImGui::TextDisabled("NVIDIA indicator control is unavailable.");
+        else if (hide)
+        {
+            const auto reads = NrIndicator::observed.load();
+            ImGui::TextDisabled("Indicator reads filtered this session: %s",
+                                reads == 3 ? "NR and private SR" : reads == 2 ? "private SR" : reads ? "NR" : "none");
+        }
+
         static const char* debugNames[] = { "Off", "Proxy (what the model sees)", "Model output (raw)",
                                             "Difference (amplified)", "Depth fade (kept share)" };
         int debugView = (int) config->DlssNrDebugView.value_or_default();

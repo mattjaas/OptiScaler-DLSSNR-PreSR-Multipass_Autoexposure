@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <dlssnr/DlssNr_Indicator.h>
 #include "DlssNr_SuperiorScaling.h"
 
 #include "DlssNrFeature_Vk.h"
@@ -1326,7 +1327,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
         }
 
         const int result =
-            g_vk.init(snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+            NrIndicator::Call<NrIndicator::Owner::Model>(g_vk.init, snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
                       (void*) instance, (void*) physicalDevice, (void*) device, 0x0000015);
 
         if (result != 1)
@@ -1536,7 +1537,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
         if (feature)
             continue;
         const auto tuning = Profiles::PassTuning(cfg, pass);
-        feature = g_vk.create((void*) cmdBuffer, g_vk.capabilityParams, modelWidth, modelHeight,
+        feature = NrIndicator::Call<NrIndicator::Owner::Model>(g_vk.create, (void*) cmdBuffer, g_vk.capabilityParams, modelWidth, modelHeight,
                              (int) Profiles::PassPreset(cfg, pass), tuning.intensity,
                              (int) Profiles::PassStyle(cfg, pass), tuning.structure, tuning.tone,
                              tuning.skin, tuning.autoMask ? 1 : 0, 1);
@@ -2612,7 +2613,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                                     vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEveryPlain.value_or_default(), 1u, 2u),
                                     (long long) (g_vk.frames & 0x3FFFFFFFFFFFFFFFull), nullptr, false,
                                     DlssNrVitReuse::kCopyPlain | DlssNrVitReuse::kCopyFp8);
-        evaluated = g_vk.evaluate(
+        evaluated = NrIndicator::Call<NrIndicator::Owner::Model>(g_vk.evaluate,
             (void*) cmdBuffer, passFeature, g_vk.capabilityParams,
             &input->ngx, modelDepth, spatial ? modelMotion : reusePlan.motion, &answer->ngx, modelWidth, modelHeight,
             spatial ? modelWidth : guideWidth, spatial ? modelHeight : guideHeight,

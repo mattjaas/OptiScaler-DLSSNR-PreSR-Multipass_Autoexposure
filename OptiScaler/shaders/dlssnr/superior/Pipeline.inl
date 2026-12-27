@@ -464,7 +464,7 @@ NVSDK_NGX_Result CreateFeature(NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle*& featur
            NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality })
         p->Set(key, preset);
     feature = nullptr;
-    return NVNGXProxy::D3D12_CreateFeature()(cmd, NVSDK_NGX_Feature_SuperSampling, p, &feature);
+    return NrIndicator::Call<NrIndicator::Owner::PrivateSr>(NVNGXProxy::D3D12_CreateFeature(), cmd, NVSDK_NGX_Feature_SuperSampling, p, &feature);
 }
 
 void SetCreationParameters(const Generation& g, NVSDK_NGX_Parameter* p)
@@ -753,7 +753,7 @@ ID3D12Resource* Stabilize(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsComm
     p->Set(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, 1.0f);
     p->Set(NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.0f);
     p->Set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
-    if (NVNGXProxy::D3D12_EvaluateFeature()(cmd, feature, p, nullptr) != NVSDK_NGX_Result_Success)
+    if (NrIndicator::Call<NrIndicator::Owner::PrivateSr>(NVNGXProxy::D3D12_EvaluateFeature(), cmd, feature, p, nullptr) != NVSDK_NGX_Result_Success)
     {
         g.reset = true;
         Fail("Private DLSS evaluation failed; using the current NR edit.", frame.SubmissionEpoch);

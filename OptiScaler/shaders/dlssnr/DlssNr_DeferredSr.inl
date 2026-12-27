@@ -417,7 +417,7 @@ void Before(ID3D12GraphicsCommandList* cmd, NVSDK_NGX_Parameter* source,
         // LDR biased carrier, constant unit exposure, no auto-exposure/sharpening. No main-game presets
         // or feature handle are overwritten. NGX is called directly, bypassing OptiScaler's NR hooks.
         p->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, g.flags);
-        const auto result = NVNGXProxy::D3D12_CreateFeature()(cmd, NVSDK_NGX_Feature_SuperSampling, p, &g.feature);
+        const auto result = NrIndicator::Call<NrIndicator::Owner::PrivateSr>(NVNGXProxy::D3D12_CreateFeature(), cmd, NVSDK_NGX_Feature_SuperSampling, p, &g.feature);
         if (result != NVSDK_NGX_Result_Success || !g.feature)
         { g.failed = true; Say("private DLSS creation failed: " + std::to_string((unsigned)result)); return; }
         DlssNrConstants unit {}; unit.Mode = DlssNrMode_UnitExposure; unit.Width = unit.Height = 1;
@@ -566,7 +566,7 @@ bool ResolvePrivate(ID3D12GraphicsCommandList* cmd, NVSDK_NGX_Parameter* source,
     auto& g = *current;
     Use use(g, cmd);
     if (!use.valid) { g.reset = true; return false; }
-    const auto result = NVNGXProxy::D3D12_EvaluateFeature()(cmd, g.feature, g.parameters, nullptr);
+    const auto result = NrIndicator::Call<NrIndicator::Owner::PrivateSr>(NVNGXProxy::D3D12_EvaluateFeature(), cmd, g.feature, g.parameters, nullptr);
     if (result != NVSDK_NGX_Result_Success)
     { g.failed = true; Say("asynchronous residual DLSS evaluation failed"); return false; }
     Barrier(cmd, g.residualOutput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -604,7 +604,7 @@ void After(ID3D12GraphicsCommandList* cmd, NVSDK_NGX_Parameter* source, unsigned
     ScopedNrStateEnvelope envelope(cmd);
     if (!pair.skipNr)
     {
-        const auto result = NVNGXProxy::D3D12_EvaluateFeature()(cmd, g.feature, g.parameters, nullptr);
+        const auto result = NrIndicator::Call<NrIndicator::Owner::PrivateSr>(NVNGXProxy::D3D12_EvaluateFeature(), cmd, g.feature, g.parameters, nullptr);
         if (result != NVSDK_NGX_Result_Success)
         { g.failed = true; if (g.half) g.half->Reset(); Say("private DLSS evaluation failed: " + std::to_string((unsigned)result)); return; }
     }

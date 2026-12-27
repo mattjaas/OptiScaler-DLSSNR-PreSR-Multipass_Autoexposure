@@ -1033,11 +1033,8 @@ static void CheckWorkingMode()
     hookCrypt32();
 
     // Advapi32
-    if (Config::Instance()->DxgiSpoofing.value_or_default() ||
-        Config::Instance()->StreamlineSpoofing.value_or_default())
-    {
-        hookAdvapi32();
-    }
+    hookAdvapi32(Config::Instance()->DxgiSpoofing.value_or_default() ||
+                 Config::Instance()->StreamlineSpoofing.value_or_default());
 
     // User32
     if (Config::Instance()->SpoofUser32.value_or_default())

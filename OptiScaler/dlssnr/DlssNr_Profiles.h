@@ -215,6 +215,7 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "WhitePointFromExposure",
     // views, diagnostics, developer overrides, testing
     "DebugView",
+    "HideIndicators",
     "Compare",
     "CompareSplit",
     "CompareZoom",

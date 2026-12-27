@@ -525,6 +525,7 @@ class Config
 
     // 0 off, 1 the picture the model was shown, 2 its raw answer, 3 what it changed, amplified.
     CustomOptional<uint32_t> DlssNrDebugView { 0 };
+    CustomOptional<bool> DlssNrHideIndicators { false };
 
     // Showing the pass against itself, without having to toggle it and remember what the last frame
     // looked like. 0 off, 1 side by side, 2 a wipe.

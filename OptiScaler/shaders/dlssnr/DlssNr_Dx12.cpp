@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <dlssnr/DlssNr_Indicator.h>
 #include <dlssnr/PassProfiles.h>
 #include <dlssnr/DlssNr_SuperiorScaling.h>
 #include <dlssnr/DlssNr_SuperiorGains.h>
@@ -896,7 +897,7 @@ void ReportScalingRatios()
     for (unsigned int q = 0; q < 6; ++q)
     {
         float ratio = -1.0f;
-        const int rc = g_nr.queryRatio(snippet->wstring().c_str(), g_nr.capabilityParams, q, &ratio);
+        const int rc = NrIndicator::Call<NrIndicator::Owner::Model>(g_nr.queryRatio, snippet->wstring().c_str(), g_nr.capabilityParams, q, &ratio);
         int written = 0;
 
         if (rc == 1)
@@ -4357,7 +4358,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         // Not at the same moment as a game's vkCreateDevice (native/DriverInitGate.h)
         native::DriverInitScope driverInit;
         g_nr.feature =
-            g_nr.create(snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+            NrIndicator::Call<NrIndicator::Owner::Model>(g_nr.create, snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
                         device, cmdList, g_nr.capabilityParams, modelWidth, modelHeight,
                         (int) PassPreset(cfg, 0),
                         tuning.intensity, (int) PassStyle(cfg, 0),
@@ -4498,7 +4499,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                 SetExtras(cfg, nullptr, nullptr, 0, 0, 0, 0);
                 const auto tuning = PassTuning(cfg, pass);
                 native::DriverInitScope driverInit;
-                g_nr.passFeature[pass] = g_nr.create(
+                g_nr.passFeature[pass] = NrIndicator::Call<NrIndicator::Owner::Model>(g_nr.create,
                     snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
                     device, cmdList, g_nr.capabilityParams, modelWidth, modelHeight,
                     (int) PassPreset(cfg, pass), tuning.intensity,
@@ -5974,7 +5975,7 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                                     vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEveryPlain.value_or_default(), 1u, 2u),
                                     (long long) (g_nr.successfulDispatches & 0x3FFFFFFFFFFFFFFFull), cmdList,
                                     cfg.DlssNrKernelProfile.value_or_default(), copySets);
-        result = g_nr.evaluate(
+        result = NrIndicator::Call<NrIndicator::Owner::Model>(g_nr.evaluate,
             cmdList, passFeature, g_nr.capabilityParams, passInput, modelDepth, spatial ? modelMotion : evalMotion,
             passOutput, modelWidth, modelHeight, evalGuideW, evalGuideH, evalMotionW, evalMotionH,
             evalDepthX, evalDepthY, spatial ? 0u : evalMotionBaseX, spatial ? 0u : evalMotionBaseY,

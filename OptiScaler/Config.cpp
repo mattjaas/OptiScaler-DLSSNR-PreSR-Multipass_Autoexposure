@@ -8,9 +8,15 @@
 #include <hooks/Streamline_Hooks.h>
 #include <misc/IdentifyGpu.h>
 #include <dlssnr/DlssNr_LutSpaces.h>
+#include <dlssnr/DlssNr_Indicator.h>
 #include <shaders/dlssnr/DlssNr_ProxyCurve.h>
 
 #include <SimpleIni.h>
+
+bool NrIndicator::HideRequested()
+{
+    return Config::Instance()->DlssNrHideIndicators.value_or_default();
+}
 
 static CSimpleIniA ini;
 // What readString and the rest read: ini, or for ReadDlssNr a profile or the saved ini (Config::LoadDlssNrProfile).
@@ -1134,6 +1140,8 @@ void Config::ReadDlssNr()
     DlssNrFrameStats.set_from_config(readBool("DlssNr", "FrameStats"));
     DlssNrKernelProfile.set_from_config(readBool("DlssNr", "KernelProfile"));
     DlssNrDebugView.set_from_config(readUInt("DlssNr", "DebugView"));
+    if (readSource == &ini)
+        DlssNrHideIndicators.set_from_config(readBool("DlssNr", "HideIndicators"));
     DlssNrCompare.set_from_config(readUInt("DlssNr", "Compare"));
     DlssNrCompareSplit.set_from_config(readFloat("DlssNr", "CompareSplit"));
     DlssNrCompareZoom.set_from_config(readFloat("DlssNr", "CompareZoom"));
@@ -1409,6 +1417,7 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     out.SetValue("DlssNr", "WhitePointFromExposure",
                  GetBoolValue(c.DlssNrWhitePointFromExposure.value_for_config()).c_str());
     out.SetValue("DlssNr", "DebugView", GetIntValue(c.DlssNrDebugView.value_for_config()).c_str());
+    out.SetValue("DlssNr", "HideIndicators", GetBoolValue(c.DlssNrHideIndicators.value_for_config()).c_str());
     out.SetValue("DlssNr", "Compare", GetIntValue(c.DlssNrCompare.value_for_config()).c_str());
     out.SetValue("DlssNr", "CompareSplit",
                  GetFloatValue(c.DlssNrCompareSplit.value_for_config()).c_str());

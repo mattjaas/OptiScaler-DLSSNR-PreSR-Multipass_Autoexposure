@@ -4,6 +4,7 @@
 #include "detours/detours.h"
 
 #include "Hook_Utils.h"
+#include <dlssnr/DlssNr_Indicator.h>
 
 const HKEY signatureMark = (HKEY) 0xFFFFFFFF13372137;
 
@@ -18,6 +19,7 @@ static PFN_RegEnumValueW o_RegEnumValueW = nullptr;
 static PFN_RegCloseKey o_RegCloseKey = nullptr;
 static PFN_RegQueryValueExW o_RegQueryValueExW = nullptr;
 static PFN_RegQueryValueExA o_RegQueryValueExA = nullptr;
+static bool legacyRegistryQueries = false;
 
 VALIDATE_HOOK(hkRegOpenKeyExW, PFN_RegOpenKeyExW)
 static LSTATUS hkRegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult)
@@ -361,6 +363,14 @@ static LONG hkRegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserve
     if (ThreadHasNoTls())
         return o_RegQueryValueExW(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData);
 
+    if (!legacyRegistryQueries || (NrIndicator::active != NrIndicator::Owner::None && lpValueName &&
+                                   _wcsicmp(lpValueName, L"ShowDlssIndicator") == 0))
+    {
+        const auto result = o_RegQueryValueExW(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData);
+        NrIndicator::Filter(result, lpValueName, lpType, lpData, lpcbData);
+        return result;
+    }
+
     static std::wstring vendorId = std::format(L"VEN_{:04X}", Config::Instance()->SpoofedVendorId.value_or_default());
     static std::wstring deviceId = std::format(L"DEV_{:04X}", Config::Instance()->SpoofedDeviceId.value_or_default());
     std::wstring valueName = L"";
@@ -702,18 +712,23 @@ LONG WINAPI hkRegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved
     return result;
 }
 
-static void hookAdvapi32()
+static void hookAdvapi32(bool legacy)
 {
     LOG_FUNC();
 
-    o_RegOpenKeyExW = reinterpret_cast<PFN_RegOpenKeyExW>(DetourFindFunction("Advapi32.dll", "RegOpenKeyExW"));
-    o_RegEnumValueW = reinterpret_cast<PFN_RegEnumValueW>(DetourFindFunction("Advapi32.dll", "RegEnumValueW"));
-    o_RegCloseKey = reinterpret_cast<PFN_RegCloseKey>(DetourFindFunction("Advapi32.dll", "RegCloseKey"));
-
-    if (Config::Instance()->SpoofHAGS.value_or_default() || Config::Instance()->SpoofRegistry.value_or_default())
+    if (legacy)
     {
-        o_RegQueryValueExW =
-            reinterpret_cast<PFN_RegQueryValueExW>(DetourFindFunction("Advapi32.dll", "RegQueryValueExW"));
+        o_RegOpenKeyExW = reinterpret_cast<PFN_RegOpenKeyExW>(DetourFindFunction("Advapi32.dll", "RegOpenKeyExW"));
+        o_RegEnumValueW = reinterpret_cast<PFN_RegEnumValueW>(DetourFindFunction("Advapi32.dll", "RegEnumValueW"));
+        o_RegCloseKey = reinterpret_cast<PFN_RegCloseKey>(DetourFindFunction("Advapi32.dll", "RegCloseKey"));
+    }
+
+    legacyRegistryQueries = legacy && (Config::Instance()->SpoofHAGS.value_or_default() ||
+                                       Config::Instance()->SpoofRegistry.value_or_default());
+    o_RegQueryValueExW =
+        reinterpret_cast<PFN_RegQueryValueExW>(DetourFindFunction("Advapi32.dll", "RegQueryValueExW"));
+    if (legacyRegistryQueries)
+    {
         o_RegQueryValueExA =
             reinterpret_cast<PFN_RegQueryValueExA>(DetourFindFunction("Advapi32.dll", "RegQueryValueExA"));
     }
@@ -730,13 +745,14 @@ static void hookAdvapi32()
     if (o_RegCloseKey)
         DetourAttach(&(PVOID&) o_RegCloseKey, hkRegCloseKey);
 
-    if (o_RegQueryValueExW)
-        DetourAttach(&(PVOID&) o_RegQueryValueExW, hkRegQueryValueExW);
+    const bool indicatorHook = o_RegQueryValueExW &&
+                               DetourAttach(&(PVOID&) o_RegQueryValueExW, hkRegQueryValueExW) == NO_ERROR;
 
     if (o_RegQueryValueExA)
         DetourAttach(&(PVOID&) o_RegQueryValueExA, hkRegQueryValueExA);
 
     auto detourResult = DetourTransactionCommit();
+    NrIndicator::available.store(indicatorHook && detourResult == NO_ERROR);
     if (detourResult != NO_ERROR)
     {
         LOG_ERROR("DetourTransactionCommit error: {:X}", detourResult);
@@ -750,6 +766,7 @@ static void hookAdvapi32()
 
 static void unhookAdvapi32()
 {
+    NrIndicator::available.store(false);
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
 

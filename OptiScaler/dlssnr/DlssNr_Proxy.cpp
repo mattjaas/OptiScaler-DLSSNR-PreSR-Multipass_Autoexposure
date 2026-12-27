@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <dlssnr/DlssNr_Indicator.h>
 #include "DlssNr_Proxy.h"
 
 
@@ -225,7 +226,7 @@ unsigned int Run(ID3D12GraphicsCommandList* cmdList, ID3D12Device* device, ID3D1
         SetCreationParameters(g_proxy.params, cfg, width, height);
 
         const auto created =
-            NVNGXProxy::D3D12_CreateFeature()(cmdList, (NVSDK_NGX_Feature) 18, g_proxy.params, &g_proxy.feature);
+            NrIndicator::Call<NrIndicator::Owner::Model>(NVNGXProxy::D3D12_CreateFeature(), cmdList, (NVSDK_NGX_Feature) 18, g_proxy.params, &g_proxy.feature);
 
         if (created != NVSDK_NGX_Result_Success || g_proxy.feature == nullptr)
         {
@@ -290,7 +291,7 @@ unsigned int Run(ID3D12GraphicsCommandList* cmdList, ID3D12Device* device, ID3D1
     SetUInt(params, "DLSSNR.UseAutoMask", cfg.DlssNrAutoMask.value_or_default() ? 1u : 0u);
 
     const auto result =
-        NVNGXProxy::D3D12_EvaluateFeature()(cmdList, g_proxy.feature, params, nullptr);
+        NrIndicator::Call<NrIndicator::Owner::Model>(NVNGXProxy::D3D12_EvaluateFeature(), cmdList, g_proxy.feature, params, nullptr);
 
     return (unsigned int) result;
 }

@@ -252,6 +252,20 @@ When NR runs after SR -- Apply before SR off, or Ray Reconstruction, which alway
 
 That output already reconstructed detail at that ratio, so NR running at the same reduced scale costs nothing extra to tune for. No effect while NR runs before SR -- the slider applies as usual.
 
+## Compare & Debug
+
+**Hide NR and private DLSS indicators** under **Debug view** filters NVIDIA's
+`ShowDlssIndicator` reads during NR and private SR calls. It defaults to off,
+is saved as `[DlssNr] HideIndicators` and stays independent of profiles. Turning
+it off restores NVIDIA's normal behaviour, including when indicators are disabled
+system-wide. The switch is greyed out if the query hook is unavailable.
+
+The status lists the calls where an indicator read was filtered this session.
+If it stays at **none**, save settings and restart the game. A runtime that
+caches the setting outside those calls or reads it on another thread may still
+draw text. The game’s own DLSS, Ray Reconstruction and frame generation calls
+are outside the filter. No system registry entry is modified.
+
 ## Upscale Mode: Superior Scaling
 
 Superior Scaling uses Area downsampling, frequency shaping and guided reconstruction of the NR edit. The **DLSS to temporally stabilize NR** menu offers **No DLSS**, **CNN (recommended)** and **Transformer**. CNN uses D in motion and switches to resident E in still scenes at reduced model resolution. At higher model resolution it uses E under the existing guided range rule. On surfaces that were just uncovered, both CNN and Transformer are told to drop their history; Transformer also repairs any ghost left in its output. The installed DLSS runtime must support the requested presets.
