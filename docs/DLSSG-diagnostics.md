@@ -52,11 +52,12 @@ completion. Missing timestamps show n/a. These intervals exclude display latency
 Check mouse response and frame pacing in motion too. A shorter Present alone
 does not prove an improvement. Revert to full bypass if throughput suffers.
 
-### Adaptive CPU wait V2
+### Choosing an adaptive variant
 
-Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Toggle **Adaptive CPU
-wait V2** to switch between V1 (unchecked) and V2 (checked). The options are
-session-only. Clearing either parent clears V2. Each change resets timing history.
+Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1, V2 or V3
+under **Adaptive variant**. The selector requires active native DLSS-G and D3D
+Reflex output. The options are session-only. Clearing either parent returns the
+selection to V1. Each change resets timing history.
 
 V2 learns the baseline over four batches, then schedules the next release relative
 to the previous one. It targets a simulation-to-GPU-end interval of about 2.1
@@ -65,11 +66,29 @@ overshoot and shortens the wait when GPU gaps or peak times rise. Requests are
 limited to 82% of the estimated period and 19 ms. Missing simulation markers
 disable the extra wait. The target does not guarantee a particular latency or FPS.
 
-Compare V1/V2/V2/V1 with the same camera and settings. Allow 6 seconds to settle
-and record 20 seconds per segment. The log shows `variant` and the nearest-rank
+V3 targets about 1.9 rendered frames from simulation start to GPU completion.
+After four warmup batches it filters the queue timing error and spreads small
+corrections across frames. It tolerates a single moderate peak and retreats on
+repeated peaks, large GPU gaps or very short Present. The wait is recalculated
+on each Sleep call, so elapsed CPU work reduces the remaining wait. The request
+cannot exceed 92% of the estimated period or 24 ms. Missing simulation markers
+leave full bypass active. Reaching 50 ms depends on the workload and frame rate.
+
+Compare V2/V3/V3/V2 with the same camera and settings. Allow 6 seconds to settle
+and record 20 seconds per segment. Then repeat a 60–90 second gameplay route
+with turns and changing CPU load for each mode. Keep the route comparison
+separate from static results. The log shows `variant` and the nearest-rank
 GPU frame P99 in each reporting window. With fewer than 100 samples this is the
 maximum. This is a render completion interval, not a displayed frame interval.
 Compare actual displayed FPS, camera motion and mouse response as well.
+
+With logging enabled, `[FG gameplay]` includes per-window P95 values for GPU
+frame time, CPU simulation markers and simulation-to-GPU-end time. The fraction
+below 50 ms counts only valid simulation-to-GPU-end samples. Sum numerators
+and denominators separately across windows. Missing markers can yield 0/0.
+Percentiles use up to 1024 valid samples per metric per window. They cannot
+be averaged to obtain a whole-run percentile. The CPU interval includes waits
+between markers and does not measure CPU utilisation.
 
 ## Reflex
 

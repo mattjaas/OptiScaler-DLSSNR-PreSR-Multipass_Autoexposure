@@ -19,12 +19,19 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
-inline bool AdaptiveV2(uint64_t epoch) { return (epoch & 7) == 7; }
-// Single writer (menu). Advance even when returning to the same mode between frames.
-inline void SelectSleep(bool bypass, bool adaptive, bool v2 = false)
+enum class AdaptiveVersion : unsigned { V1, V2, V3 };
+inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 3); }
+inline const char* VariantLabel(uint64_t epoch)
 {
-    const auto next = (SleepEpoch() & ~uint64_t(7)) + 8;
-    const unsigned mode = !bypass ? 0 : !adaptive ? 1 : v2 ? 7 : 3;
+    if (!Adaptive(epoch))
+        return BypassSleep(epoch) ? "Bypass" : "Native";
+    return Version(epoch) == AdaptiveVersion::V3 ? "V3" : Version(epoch) == AdaptiveVersion::V2 ? "V2" : "V1";
+}
+// Single writer (menu). Advance even when returning to the same mode between frames.
+inline void SelectSleep(bool bypass, bool adaptive, AdaptiveVersion version = AdaptiveVersion::V1)
+{
+    const auto next = (SleepEpoch() & ~uint64_t(15)) + 16;
+    const unsigned mode = !bypass ? 0 : !adaptive ? 1 : 3 | (static_cast<unsigned>(version) << 2);
     sleepEpoch.store(next | mode, std::memory_order_relaxed);
 }
 
@@ -88,13 +95,37 @@ struct FrameTimes
         if (us && us < 500000 && count < values.size())
             values[count++] = us;
     }
-    double P99Ms()
+    double PercentileMs(unsigned percentile)
     {
-        if (!count)
+        if (!count || !percentile || percentile > 100)
             return -1;
-        auto p = values.begin() + (count * 99 + 99) / 100 - 1;
+        auto p = values.begin() + (count * percentile + 99) / 100 - 1;
         std::nth_element(values.begin(), p, values.begin() + count);
         return *p / 1000.0;
+    }
+    double P99Ms() { return PercentileMs(99); }
+};
+
+struct GameplaySamples
+{
+    FrameTimes gpu, cpu, latency;
+    unsigned below50 = 0;
+    void Reset() { gpu.count = cpu.count = latency.count = below50 = 0; }
+
+    template <class Report> void Add(const Report& r)
+    {
+        gpu.Add(r.gpuFrameTimeUs);
+        if (!r.simStartTime)
+            return;
+        if (r.simEndTime > r.simStartTime && r.simEndTime - r.simStartTime < 500000)
+            cpu.Add(static_cast<uint32_t>(r.simEndTime - r.simStartTime));
+        if (r.gpuRenderEndTime > r.simStartTime && r.gpuRenderEndTime - r.simStartTime < 500000 &&
+            latency.count < latency.values.size())
+        {
+            const auto us = static_cast<uint32_t>(r.gpuRenderEndTime - r.simStartTime);
+            latency.Add(us);
+            below50 += us < 50000;
+        }
     }
 };
 
@@ -106,7 +137,7 @@ struct History
     // NVAPI returns a rolling history, oldest first. Seed with the last completed
     // frame to exclude reports preceding the switch. Ignore repeated and partial
     // reports. Frame IDs can restart when a game recreates its swapchain.
-    template <class Reports> void Read(const Reports& reports, Window& w, FrameTimes* times = nullptr)
+    template <class Reports> void Read(const Reports& reports, Window& w, GameplaySamples* times = nullptr)
     {
         for (const auto& r : reports)
         {
@@ -125,7 +156,7 @@ struct History
             if (r.gpuFrameTimeUs)
                 w.gpuFrame.Add(r.gpuFrameTimeUs);
             if (times)
-                times->Add(r.gpuFrameTimeUs);
+                times->Add(r);
             if (r.gpuActiveRenderTimeUs && r.gpuActiveRenderTimeUs <= end - start)
             {
                 w.active.Add(r.gpuActiveRenderTimeUs);
@@ -237,6 +268,81 @@ struct AdaptiveBudgetV2
     {
         if (elapsed >= requested && elapsed - requested < 2000)
             overshoot += 0.2 * (std::min(500.0, elapsed - requested) - overshoot);
+    }
+};
+
+// V3 adjusts the time between simulation starts, in microseconds. A delay
+// applied for a whole polling interval accumulates over several frames.
+struct AdaptiveBudgetV3
+{
+    unsigned warmup = 0, slowBatches = 0;
+    double baseline = 0, period = 0, correction = 0, wakeError = 0;
+    double filteredGap = 0, queueError = 0;
+
+    void Update(double frame, double active, double present, double simToEnd, double peak, unsigned frames)
+    {
+        if (!(frames && frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
+              present >= 0 && present <= 2 * frame && simToEnd >= active && simToEnd <= 8 * frame &&
+              peak >= frame - 1 && peak < 500000))
+        {
+            *this = {};
+            return;
+        }
+
+        const double gap = 1 - active / frame;
+        if (warmup < 4)
+        {
+            baseline += std::min(gap, 0.06) * 0.25;
+            ++warmup;
+            return;
+        }
+
+        // Use the active workload to keep a longer idle interval from becoming
+        // the next frame target. Follow large drops immediately on scene changes.
+        const double estimate = std::min(frame, active / (1 - baseline));
+        if (!period || estimate < period * 0.93 || estimate > period * 1.15)
+        {
+            period = estimate;
+            correction = queueError = filteredGap = 0;
+            slowBatches = 0;
+        }
+        else
+            period += (estimate < period ? 0.55 : 0.4) * (estimate - period);
+
+        filteredGap += 0.35 * (gap - baseline - filteredGap);
+        const double error = simToEnd - 1.90 * period;
+        queueError += 0.55 * (error - queueError);
+        const bool slow = peak > 1.16 * period || gap > baseline + 0.016;
+        slowBatches = slow ? std::min(3u, slowBatches + 1) : 0;
+        if (gap > baseline + 0.05 || present < 600 || peak > 1.45 * period)
+        {
+            correction = -std::min(1600.0, period * 0.06);
+            queueError = 0;
+            return;
+        }
+
+        // Spread the change over the expected number of frames. A single
+        // moderate peak does not undo the accumulated shift.
+        const double step = std::min(350.0, 0.015 * period);
+        const double deadband = 0.025 * period;
+        const double adjusted = queueError - std::clamp(queueError, -deadband, deadband);
+        double target = std::clamp(0.35 * adjusted / frames, -2 * step, step);
+        if (filteredGap > 0.009 || slowBatches >= 2 || present < 1600)
+            target = std::min(target, -0.5 * step);
+        correction += (target < correction ? 0.65 : 0.45) * (target - correction);
+    }
+
+    double Plan(double sinceLastReturn) const
+    {
+        if (!(period > 0 && sinceLastReturn >= 0 && sinceLastReturn < 100000))
+            return 0;
+        return std::clamp(period + correction - wakeError - sinceLastReturn, 0.0, std::min(24000.0, 0.92 * period));
+    }
+
+    void ObserveWake(double requested, double elapsed)
+    {
+        if (elapsed >= requested && elapsed - requested < 2000)
+            wakeError += 0.25 * (std::min(500.0, elapsed - requested) - wakeError);
     }
 };
 

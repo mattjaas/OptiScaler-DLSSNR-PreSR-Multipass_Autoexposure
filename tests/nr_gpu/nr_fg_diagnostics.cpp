@@ -37,17 +37,20 @@ int main()
     SelectSleep(true, true);
     if (!Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
         return 35;
-    if (AdaptiveV2(SleepEpoch()))
+    if (Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 44;
     const auto original = SleepEpoch();
-    SelectSleep(true, true, true);
-    if (!AdaptiveV2(SleepEpoch()) || !Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
+    SelectSleep(true, true, AdaptiveVersion::V2);
+    if (Version(SleepEpoch()) != AdaptiveVersion::V2 || !Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
         return 45;
+    SelectSleep(true, true, AdaptiveVersion::V3);
+    if (std::string(VariantLabel(SleepEpoch())) != "V3" || !Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
+        return 57;
     SelectSleep(true, true);
-    if (original == SleepEpoch() || AdaptiveV2(SleepEpoch()))
+    if (original == SleepEpoch() || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 46;
-    SelectSleep(true, false, true);
-    if (Adaptive(SleepEpoch()) || AdaptiveV2(SleepEpoch()))
+    SelectSleep(true, false, AdaptiveVersion::V3);
+    if (Adaptive(SleepEpoch()) || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 47;
     SelectSleep(false, true);
     if (Adaptive(SleepEpoch()) || BypassSleep(SleepEpoch()))
@@ -113,13 +116,82 @@ int main()
     v2.Update(23000, 22000, 15000, 0, 24000);
     if (v2.Plan(1) || v2.warmup)
         return 53;
+    // Representative V2 reporting-window means (us), used only as fixed
+    // controller inputs. They cannot reconstruct a game or its per-frame queue.
+    AdaptiveBudgetV3 v3;
+    for (int i = 0; i < 4; ++i)
+        v3.Update(25290, 24350, 20980, 61300, 28290, 7);
+    if (v3.Plan(0) != 0)
+        return 58;
+    for (int i = 0; i < 10; ++i)
+        v3.Update(25290, 24350, 20980, 61300, 28290, 7);
+    const double healthy = v3.Plan(17000);
+    if (healthy < 8600 || healthy > 8641 || v3.Plan(27000) != 0 || v3.Plan(NAN) != 0)
+        return 59;
+    v3.Update(25290, 24350, 20980, 61300, 29940, 7);
+    if (v3.Plan(17000) + 1 < healthy)
+        return 60; // One moderately slow frame must not cause abrupt retreat.
+    v3.Update(25290, 24350, 20980, 61300, 29940, 7);
+    if (v3.Plan(17000) >= healthy)
+        return 61;
+    v3.Update(30000, 24350, 2000, 62000, 35500, 6);
+    if (v3.Plan(17000) > 7000)
+        return 62;
+    v3.Update(25290, 24350, 20980, 0, 28290, 7);
+    if (v3.Plan(0) || v3.warmup)
+        return 63;
+    // Idealised queue with periodic CPU spikes. Bound each delay and require
+    // recovery rather than adding the missed deadline to the next delay.
+    for (int i = 0; i < 4; ++i)
+        v3.Update(25000, 24000, 23500, 68000, 26700, 7);
+    double phase = 0;
+    for (int batch = 0; batch < 80; ++batch)
+    {
+        v3.Update(25000, 24000, 23500 - phase, 68000 - phase, 26700, 7);
+        for (int i = 0; i < 7; ++i)
+        {
+            const bool late = batch % 23 == 0 && i == 2;
+            const double work = late ? 31000 : 25000 - phase;
+            const double wait = v3.Plan(work);
+            if (wait < 0 || wait > 23000 || (late && wait) || (!late && work + wait > 25351))
+                return 64;
+            phase = wait;
+        }
+    }
+    if (68000 - phase > 50000 || 68000 - phase < 46000)
+        return 65;
+    v3.ObserveWake(10000, 10200);
+    if (v3.wakeError != 50)
+        return 66;
+    v3.Update(12000, 11520, 8000, 28000, 13000, 13);
+    if (v3.Plan(14000) != 0 || v3.Plan(0) > 11041)
+        return 67;
+    v3.Update(25000, 24000, 10000, 53000, 28000, 0);
+    if (v3.Plan(0))
+        return 68;
     FrameTimes times;
     if (times.P99Ms() != -1)
         return 54;
     for (unsigned i = 100; i; --i)
         times.Add(i * 1000);
-    if (times.P99Ms() != 99)
+    if (times.P99Ms() != 99 || times.PercentileMs(95) != 95 || times.PercentileMs(0) != -1)
         return 55;
+    GameplaySamples samples;
+    Report marker {};
+    marker.gpuFrameTimeUs = 25000;
+    samples.Add(marker);
+    marker.simStartTime = 1000;
+    marker.simEndTime = 3000;
+    marker.gpuRenderEndTime = 51000;
+    samples.Add(marker);
+    --marker.gpuRenderEndTime;
+    samples.Add(marker);
+    if (samples.below50 != 1 || samples.latency.count != 2 || samples.cpu.PercentileMs(95) != 2 ||
+        samples.latency.PercentileMs(95) != 50 || samples.gpu.count != 3)
+        return 69;
+    samples.Reset();
+    if (samples.below50 || samples.latency.count || samples.gpu.count || samples.cpu.count)
+        return 70;
     generation.fetch_add(1);
     struct Driver
     {
@@ -206,5 +278,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive V1/V2, P99, Sleep bypass, Reflex, GPU clients, history and GPU gaps\n";
+    std::cout << "PASS: adaptive V1/V2/V3, P99, Sleep bypass, Reflex, GPU clients, history and GPU gaps\n";
 }
