@@ -9,6 +9,7 @@ struct Report
     uint32_t gpuFrameTimeUs = 0, gpuActiveRenderTimeUs = 0, aiFrameTimeUs = 0;
     uint64_t simStartTime = 0, simEndTime = 0, renderSubmitStartTime = 0, renderSubmitEndTime = 0;
     uint64_t presentStartTime = 0, presentEndTime = 0;
+    uint64_t inputSampleTime = 0;
 };
 
 int main()
@@ -20,20 +21,56 @@ int main()
     auto sleep = [&] { return RunD3DSleep(SleepEpoch(), 0, [&] { ++calls; return -3; }); };
     if (BypassSleep(SleepEpoch()) || sleep() != -3 || calls != 1)
         return 30;
-    sleepEpoch.fetch_add(1);
+    SelectSleep(true, false);
     if (sleep() != 0 || calls != 1 || skippedSleeps.load() != 0 || Enabled())
         return 31;
     generation.fetch_add(1);
     if (sleep() != 0 || calls != 1 || skippedSleeps.load() != 1)
         return 32;
     const auto prior = SleepEpoch();
-    sleepEpoch.fetch_add(1);
+    SelectSleep(false, false);
     if (sleep() != -3 || calls != 2 || skippedSleeps.load() != 1 || !Enabled())
         return 33;
-    sleepEpoch.fetch_add(1);
+    SelectSleep(true, false);
     if (prior == SleepEpoch() || !BypassSleep(SleepEpoch()))
         return 34;
-    sleepEpoch.fetch_add(1);
+    SelectSleep(true, true);
+    if (!Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
+        return 35;
+    SelectSleep(false, true);
+    if (Adaptive(SleepEpoch()) || BypassSleep(SleepEpoch()))
+        return 36;
+    AdaptiveBudget budget;
+    for (int i = 0; i < 3; ++i)
+        budget.Update(24800, 23791, 23940);
+    if (budget.Plan(2000) != 0)
+        return 37;
+    for (int i = 0; i < 30; ++i)
+        budget.Update(24800, 23791, 23940);
+    const double steady = budget.Plan(3000);
+    if (steady < 14879 || steady > 14881 || budget.Plan(24800) < 799 || budget.Plan(26000) != 0 ||
+        budget.Plan(-100) != 0 || budget.Plan(NAN) != 0)
+        return 38;
+    // At a fixed Present cadence the initial wait must grow, even when the CPU
+    // spends a whole frame in Present. A late frame must not be delayed further.
+    double previous = 0;
+    for (int i = 0; i < 30; ++i)
+        previous = budget.Plan(24800 - previous);
+    if (previous != steady || budget.Plan(30000) != 0)
+        return 43;
+    budget.Update(31670, 23963, 90);
+    if (budget.Plan(3000) >= steady / 2)
+        return 39;
+    budget.Update(24800, 23791, NAN);
+    if (budget.Plan(0) || budget.warmup)
+        return 40;
+    for (int i = 0; i < 40; ++i)
+        budget.Update(50000, 49000, 46000);
+    if (budget.Plan(0) != 16000)
+        return 41;
+    budget.Update(20000, 21000, 500);
+    if (budget.Plan(0))
+        return 42;
     generation.fetch_add(1);
     struct Driver
     {
@@ -87,11 +124,13 @@ int main()
     if (w.frames || !history.primed)
         return 3;
     data[1] = { 11500, 20000, 10000, 8000, 1000, 1000, 3000, 4000, 6000, 7000, 7500 };
+    data[1].inputSampleTime = 500;
     history.Read(data, w);
     history.Read(data, w);
     if (w.frames != 1 || w.gpuFrame.MeanMs() != 10 || w.active.MeanMs() != 8 || w.fg.MeanMs() != 1 ||
         w.internalGap.MeanMs() != 0.5 || w.between.MeanMs() != 1.5 || w.simulation.MeanMs() != 2 ||
-        w.submit.MeanMs() != 2 || w.present.MeanMs() != 0.5)
+        w.submit.MeanMs() != 2 || w.present.MeanMs() != 0.5 || w.simToGpuEnd.MeanMs() != 19 ||
+        w.inputToGpuEnd.MeanMs() != 19.5 || w.inputToGpuEnd.n != 1)
         return 4;
     // Missing counters stay unavailable. Overlapping renders have no gap between them.
     data[2] = { 19000, 30000, 10000, 0, 0, 80, 20 };
@@ -110,5 +149,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: Sleep bypass, Reflex stages, missing data, capture, opt-in, history and GPU gap arithmetic\n";
+    std::cout << "PASS: adaptive budget, Sleep bypass, Reflex stages, missing data, capture, history and GPU gaps\n";
 }

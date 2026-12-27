@@ -17,6 +17,13 @@ inline std::atomic<uint64_t> sleepEpoch { 0 };
 inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
+inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
+// Single writer (menu). Advance even when returning to the same mode between frames.
+inline void SelectSleep(bool bypass, bool adaptive)
+{
+    const auto next = (SleepEpoch() & ~uint64_t(3)) + 4;
+    sleepEpoch.store(next | (bypass ? (adaptive ? 3 : 1) : 0), std::memory_order_relaxed);
+}
 
 template <typename Result, typename Call>
 Result RunD3DSleep(uint64_t epoch, Result success, Call call)
@@ -65,6 +72,7 @@ struct Metric
 struct Window
 {
     Metric sleep, simulation, submit, present, gpuFrame, active, internalGap, between, fg;
+    Metric adaptiveWait, simToGpuEnd, inputToGpuEnd;
     unsigned frames = 0;
 };
 
@@ -88,6 +96,8 @@ struct History
                 continue;
             ++w.frames;
             w.simulation.Span(r.simStartTime, r.simEndTime);
+            w.simToGpuEnd.Span(r.simStartTime, end);
+            w.inputToGpuEnd.Span(r.inputSampleTime, end);
             w.submit.Span(r.renderSubmitStartTime, r.renderSubmitEndTime);
             w.present.Span(r.presentStartTime, r.presentEndTime);
             if (r.gpuFrameTimeUs)
@@ -105,6 +115,47 @@ struct History
                 w.fg.Add(r.aiFrameTimeUs);
         }
         primed = lastEnd != 0;
+    }
+};
+
+// All budgets in microseconds. Learn the normal non-active fraction with full bypass
+// first. Retreat faster than we advance to avoid turning the delay into an FPS cap.
+struct AdaptiveBudget
+{
+    unsigned warmup = 0;
+    double baseline = 0, delay = 0, period = 0;
+
+    void Update(double frame, double active, double present)
+    {
+        if (!(frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
+              present >= 0 && present <= 2 * frame))
+        {
+            *this = {};
+            return;
+        }
+        const double gap = 1 - active / frame;
+        if (warmup < 3)
+        {
+            baseline += std::min(gap, 0.06) / 3;
+            ++warmup;
+            return;
+        }
+        period = active / (1 - baseline);
+        const double excess = gap - baseline;
+        if (excess > 0.025 || present < 800)
+            delay = std::max(0.0, delay - std::max(1500.0, frame * excess * 1.5));
+        else if (excess < 0.01 && present > 1800)
+            delay += std::min(800.0, (present - 1500) * 0.25);
+        delay = std::min({ delay, 0.60 * period, 16000.0 });
+    }
+
+    double Plan(double sinceLastReturn) const
+    {
+        if (!(sinceLastReturn >= 0 && sinceLastReturn < period + 800))
+            return 0;
+        // Present can consume the entire period before the first wait. Allow one
+        // ramp step to move that boundary, but skip frames that are already late.
+        return std::min(delay, period + 800 - sinceLastReturn);
     }
 };
 

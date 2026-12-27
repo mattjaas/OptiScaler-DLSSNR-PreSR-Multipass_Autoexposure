@@ -27,6 +27,31 @@ shows the setting. `skipped` counts intercepted D3D calls skipped across the pro
 since the previous report or reset, including the initial warmup. A zero count
 does not confirm a bypass took place. Skipped calls contribute no Sleep duration.
 
+## Adaptive CPU wait
+
+With native DLSS-G active, select **Bypass Reflex Sleep** and then **Adaptive CPU wait**
+on the D3D Reflex output. Both switches default to off each launch. Turning off the
+parent clears both. Adaptive mode works independently of logging. It only waits on
+the D3D Reflex output's Sleep path. Other intercepted bypass calls still return
+immediately. Missing FG telemetry or sustained missing timing data leaves full bypass.
+
+The controller polls NVAPI frame history at most once per 160 ms while active.
+It learns the GPU's non-active fraction over three batches with no added wait.
+It gradually shifts waiting to the Sleep call before simulation, using a Windows
+high-resolution timer without spinning. It reduces the delay when GPU gaps grow
+or Present has little remaining wait. The requested delay is bounded by 60% of
+the estimated frame period and 16 ms. These are experimental tuning choices.
+The timer is reused until output teardown. The controller resets on mode changes,
+long pauses and FG multiplier changes.
+
+Keep bypass on and compare adaptive off/on/on/off in the same scene. Allow at
+least 6 seconds after each change, then record 20 seconds per segment. Compare
+GPU frame time, active time and gaps with the average actual adaptive wait,
+Present and the intervals from input sampling or simulation start to GPU render
+completion. Missing timestamps show n/a. These intervals exclude display latency.
+Check mouse response and frame pacing in motion too. A shorter Present alone
+does not prove an improvement. Revert to full bypass if throughput suffers.
+
 ## Reflex
 
 Each timing window includes a separate `[FG Reflex]` snapshot. These are the latest

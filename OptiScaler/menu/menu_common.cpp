@@ -4297,13 +4297,30 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
         ImGui::BeginDisabled(!bypass && state.api != DX12 && state.api != DX11);
         if (ImGui::Checkbox("Bypass Reflex Sleep", &bypass))
         {
-            FgDiagnostics::sleepEpoch.fetch_add(1);
+            FgDiagnostics::SelectSleep(bypass, false);
             LOG_INFO("[FG Reflex] Bypass Reflex Sleep {}", bypass ? "ON" : "OFF");
         }
         ImGui::EndDisabled();
         ShowHelpMarker("Experimental, this session only. Skips intercepted D3D Reflex Sleep calls even with logging "
                        "or FG off. Keeps markers and Reflex settings. May increase latency, affect frame pacing or "
                        "disable a Reflex FPS cap. Turn off to restore normal Sleep.");
+        bool adaptive = FgDiagnostics::Adaptive(FgDiagnostics::SleepEpoch());
+        const auto& fgStatus = DlssgTelemetry::Get();
+        const bool canPace = bypass && (state.api == DX11 || state.api == DX12) &&
+                             InputCommon::active_output() == LowLatencyMode::Reflex &&
+                             fgStatus.optionsSeen.load() && fgStatus.active.load() && fgStatus.result.load() == 0;
+        ImGui::BeginDisabled(!adaptive && !canPace);
+        if (ImGui::Checkbox("Adaptive CPU wait", &adaptive))
+        {
+            FgDiagnostics::SelectSleep(bypass, adaptive);
+            LOG_INFO("[FG Reflex] Adaptive CPU wait {}", adaptive ? "ON" : "OFF");
+        }
+        ImGui::EndDisabled();
+        ShowHelpMarker("Experimental. Requires Bypass Reflex Sleep, D3D Reflex output and native DLSS-G. "
+                       "Moves some waiting before simulation to reduce input lag. Backs off if GPU gaps grow. "
+                       "May affect FPS or pacing. Missing timings leave full bypass active. This session only.");
+        if (adaptive && !canPace)
+            ImGui::TextWrapped("Adaptive wait inactive. Full bypass remains enabled.");
         if (enabled)
         {
             ImGui::TextWrapped("%s", FgCapture::Status().c_str());

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "low_latency_tech.h"
+#include <memory>
+#include <mutex>
 
 // Ignores volatile ForceDisable
 inline ForceReflex RealReflexForceState()
@@ -32,9 +34,14 @@ class Reflex : public LowLatencyTech
     decltype(&NvAPI_D3D_SetReflexSync) o_SetReflexSync = nullptr;
 
     void apply_sleep_mode();
+    struct Pacer;
+    std::mutex pacerMutex;
+    std::unique_ptr<Pacer> pacer;
+    double adaptiveWait(uint64_t epoch);
 
   public:
-    Reflex() : LowLatencyTech() {}
+    Reflex();
+    ~Reflex() override;
 
     // From LowLatencyTech
     bool init(IUnknown* pDevice) override;
