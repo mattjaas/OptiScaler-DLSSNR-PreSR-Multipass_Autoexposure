@@ -15,6 +15,7 @@
 #include <menu/menu_overlay_base.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/dlssg/DlssgTelemetry.h>
+#include <framegen/dlssg/FgDiagnostics.h>
 #include <framegen/f5low/F5Low.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <proxies/Streamline_Proxy.h>
@@ -221,7 +222,10 @@ sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVe
 
     // The game's own Streamline, not one OptiScaler started for its DLSS frame generation (ReflexHooks::isGameCall)
     if (Util::GetCallerModule(_ReturnAddress()) != Util::GetCallerModule((void*) &StreamlineHooks::hkslInit))
+    {
+        FgDiagnostics::gameStreamline = FgDiagnostics::StreamlineMode::Unknown;
         State::Instance().gameCalledSlInit = true;
+    }
 
     sl::Preferences localPref = pref;
     GamePluginLoadScope pluginScope(localPref);
@@ -901,7 +905,10 @@ bool StreamlineHooks::hkslInit_sl1(const sl1::Preferences& pref, int application
     LOG_FUNC();
 
     if (Util::GetCallerModule(_ReturnAddress()) != Util::GetCallerModule((void*) &StreamlineHooks::hkslInit_sl1))
+    {
+        FgDiagnostics::gameStreamline = FgDiagnostics::StreamlineMode::Unknown;
         State::Instance().gameCalledSlInit = true;
+    }
 
     sl1::Preferences localPref = pref;
 
@@ -1672,9 +1679,19 @@ bool StreamlineHooks::hkreflex_slOnPluginLoad(sl::param::IParameters* params, co
     return result;
 }
 
+static void RememberStreamlineReflex(sl::ReflexMode mode)
+{
+    using Mode = FgDiagnostics::StreamlineMode;
+    const auto value = mode == sl::ReflexMode::eOff ? Mode::Off
+                       : mode == sl::ReflexMode::eLowLatency ? Mode::On
+                       : mode == sl::ReflexMode::eLowLatencyWithBoost ? Mode::Boost : Mode::Unknown;
+    FgDiagnostics::gameStreamline.store(value, std::memory_order_relaxed);
+}
+
 sl::Result StreamlineHooks::hkslReflexSetOptions(const sl::ReflexOptions& options)
 {
     reflexGamesLastMode = options.mode;
+    RememberStreamlineReflex(options.mode);
 
     sl::ReflexOptions newOptions = options;
 
@@ -1810,6 +1827,7 @@ bool StreamlineHooks::hkreflex_slSetConstants_sl1(const void* data, uint32_t fra
     constants = *(const sl1::ReflexConstants*) data;
 
     reflexGamesLastMode = (sl::ReflexMode) constants.mode;
+    RememberStreamlineReflex((sl::ReflexMode) constants.mode);
 
     LOG_DEBUG("mode: {}, frameIndex: {}, id: {}", (uint32_t) constants.mode, frameIndex, id);
 
@@ -2114,6 +2132,7 @@ void StreamlineHooks::applyMenuDlssgInterlock(sl::DLSSGOptions& options, bool po
 
 void StreamlineHooks::unhookInterposer()
 {
+    FgDiagnostics::gameStreamline = FgDiagnostics::StreamlineMode::Unknown;
     LOG_FUNC();
 
     std::lock_guard<std::mutex> detoursLock(g_detoursTransactionMutex);

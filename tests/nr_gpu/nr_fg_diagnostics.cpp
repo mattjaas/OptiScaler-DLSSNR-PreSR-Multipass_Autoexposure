@@ -16,6 +16,29 @@ int main()
     using namespace FgDiagnostics;
     if (Enabled())
         return 1;
+    struct Driver
+    {
+        bool bLowLatencyMode = true, bUseGameSleep = false;
+        unsigned sleepIntervalUs = 17234;
+        uint8_t fgMultiplier = 2;
+        bool bFsVrr = true, bCplVsyncOn = false, bFullscreenIFlip = true;
+    } driver;
+    if (std::string(StreamlineLabel()) != "n/a")
+        return 25;
+    gameStreamline = StreamlineMode::Boost;
+    if (std::string(StreamlineLabel()) != "ON+Boost")
+        return 26;
+    gameStreamline = StreamlineMode::Unknown;
+    const ReflexMode requested { true, true, false, 0 }, sent { true, false, false, 16667 };
+    const auto report = ReflexReport(requested, sent, -1, driver, 0);
+    if (report != "Input=ON boost=OFF capUs=0 | Output=OFF boost=OFF capUs=16667 setResult=-1 | "
+                  "Driver=ON gameSleep=no sleepUs=17234 fgMultiplier=2 VRR=yes forcedVSync=no iFlip=yes")
+        return 27;
+    if (ReflexReport({}, {}, 0, driver, -3) != "Input=n/a | Output=n/a | Driver=n/a getResult=-3")
+        return 28;
+    driver.bLowLatencyMode = false;
+    if (ReflexReport(sent, requested, 0, driver, 0).find("Driver=OFF") == std::string::npos)
+        return 29;
     if (!FgCapture::KnownProcess(L"steelseriesgg.EXE") || FgCapture::KnownProcess(L"notobs64.exe"))
         return 21;
     FgCapture::Sample sample;
@@ -68,5 +91,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: opt-in, history boundaries, duplicates, overlaps, missing counters and GPU gap arithmetic\n";
+    std::cout << "PASS: Reflex stages, missing data, capture, opt-in, history and GPU gap arithmetic\n";
 }

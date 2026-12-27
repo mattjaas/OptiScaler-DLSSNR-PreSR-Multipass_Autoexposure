@@ -11,6 +11,27 @@ settle before comparing windows. Save the lines containing `[FG timings]` from
 `OptiScaler.log` at Info level together with the corresponding `[FG capture]` lines.
 Record displayed FPS separately.
 
+## Reflex
+
+Each timing window includes a separate `[FG Reflex]` snapshot. These are the latest
+observations at report time, not averages. Ignore windows spanning an FG change.
+
+- Streamline shows the game's last observed Reflex option before overrides, when
+  the Streamline hook sees it. This is not a direct read of the game's menu.
+- Input is the last game-side D3D SetSleepMode request on the same device, before
+  OptiScaler adjusts it. A missing request, device mismatch or busy lock yields n/a.
+- Force is the current OptiScaler Reflex override. Output is the last mode sent by
+  the D3D Reflex output with its requested cap in microseconds. A nonzero setResult
+  indicates failure. Other callers can change the driver state independently.
+- Driver comes from a direct GetSleepStatus call once per timing window. A failed
+  query shows n/a and its error code. This API exposes low latency, game sleep,
+  the latest sleep interval, FG multiplier, fullscreen VRR, forced VSync and iFlip.
+  It does not report Boost. The sleep interval is distinct from a requested cap
+  and from the CPU wall time in Sleep.
+
+The switch does not change Reflex settings. Last-request metadata is retained
+when the game sets a mode before monitoring. No additional polling occurs while off.
+
 ## Capture and overlays
 
 The same switch starts a below-normal priority worker. It samples about every two

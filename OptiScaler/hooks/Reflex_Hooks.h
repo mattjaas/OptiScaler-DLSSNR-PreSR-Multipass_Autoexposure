@@ -36,6 +36,8 @@ class ReflexHooks
     inline static IUnknown* _lastSleepDev = nullptr;
     // The game's own D3D sleep mode and its device (set by SetSleepMode or Sleep): InputCommon delivers its calls
     inline static NV_SET_SLEEP_MODE_PARAMS _gameSleepParams {};
+    // Sleep can update _gameSleepDev without supplying a new SetSleepMode.
+    inline static IUnknown* _gameModeDevice = nullptr;
     inline static IUnknown* _gameSleepDev = nullptr;
     // A Vulkan game's own (NvAPI_Vulkan_* or VK_NV_low_latency2): its VkDevice and whether low latency is on
     inline static HANDLE _gameVkSleepDev = nullptr;
@@ -146,6 +148,14 @@ class ReflexHooks
         bool lowLatency = false;
     };
     static GameSleepMode gameSleepMode();
+    static bool tryGameMode(IUnknown* device, NV_SET_SLEEP_MODE_PARAMS& out)
+    {
+        std::unique_lock lock(_sleepModeMutex, std::try_to_lock);
+        if (!lock || !device || device != _gameModeDevice)
+            return false;
+        out = _gameSleepParams;
+        return true;
+    }
     // The game sent a marker within the last 20 presents
     static bool markersRecently();
 

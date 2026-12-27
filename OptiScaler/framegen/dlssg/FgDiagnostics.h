@@ -12,6 +12,20 @@ namespace FgDiagnostics
 inline std::atomic<uint64_t> generation { 0 };
 inline bool Enabled() { return (generation.load(std::memory_order_relaxed) & 1) != 0; }
 
+// The game may only set this at startup, before the user opens the diagnostics card.
+enum class StreamlineMode : uint8_t { Unknown, Off, On, Boost };
+inline std::atomic<StreamlineMode> gameStreamline { StreamlineMode::Unknown };
+inline const char* StreamlineLabel()
+{
+    switch (gameStreamline.load(std::memory_order_relaxed))
+    {
+    case StreamlineMode::Off: return "OFF";
+    case StreamlineMode::On: return "ON";
+    case StreamlineMode::Boost: return "ON+Boost";
+    default: return "n/a";
+    }
+}
+
 struct Metric
 {
     double sum = 0, peak = 0;
@@ -85,6 +99,39 @@ struct Display
     double updated = 0;
     std::string text;
 };
+
+struct ReflexMode
+{
+    bool known, enabled, boost;
+    uint32_t interval;
+
+    std::string Describe() const
+    {
+        if (!known)
+            return "n/a";
+        return std::string(enabled ? "ON" : "OFF") + " boost=" + (boost ? "ON" : "OFF") +
+               " capUs=" + std::to_string(interval);
+    }
+};
+
+// GetSleepStatus has no Boost field. Never substitute output values on driver failure.
+template <typename Status>
+std::string ReflexReport(ReflexMode input, ReflexMode output, int setResult, const Status& driver, int getResult)
+{
+    std::string line = "Input=" + input.Describe() + " | Output=" + output.Describe();
+    if (output.known)
+        line += " setResult=" + std::to_string(setResult);
+    line += " | Driver=";
+    if (getResult != 0)
+        return line + "n/a getResult=" + std::to_string(getResult);
+    line += driver.bLowLatencyMode ? "ON" : "OFF";
+    line += std::string(" gameSleep=") + (driver.bUseGameSleep ? "yes" : "no") +
+            " sleepUs=" + std::to_string(driver.sleepIntervalUs) + " fgMultiplier=" +
+            std::to_string(driver.fgMultiplier) + " VRR=" + (driver.bFsVrr ? "yes" : "no") +
+            " forcedVSync=" + (driver.bCplVsyncOn ? "yes" : "no") +
+            " iFlip=" + (driver.bFullscreenIFlip ? "yes" : "no");
+    return line;
+}
 inline Display& Latest()
 {
     static Display display;

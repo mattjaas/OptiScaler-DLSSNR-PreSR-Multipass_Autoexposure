@@ -12,7 +12,8 @@ namespace
 {
 // Called only for real D3D Reflex. No GPU queries, fences or waits. Poll after
 // Sleep or a simulation marker so games without one of the two are covered.
-void RecordFgTiming(IUnknown* device, double sleepUs, bool modeKnown, bool lowLatency, bool boost, uint32_t capUs)
+void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode output, NvAPI_Status setResult,
+                    decltype(&NvAPI_D3D_GetSleepStatus) getStatus)
 {
     using namespace FgDiagnostics;
     struct Capture
@@ -65,6 +66,19 @@ void RecordFgTiming(IUnknown* device, double sleepUs, bool modeKnown, bool lowLa
     if (now - capture.start < 2000)
         return;
 
+    if (generation.load() != session)
+        return;
+    NV_SET_SLEEP_MODE_PARAMS raw {};
+    const bool seen = ReflexHooks::tryGameMode(device, raw);
+    const ReflexMode input { seen, raw.bLowLatencyMode != 0, raw.bLowLatencyBoost != 0, raw.minimumIntervalUs };
+    NV_GET_SLEEP_STATUS_PARAMS driver {};
+    driver.version = NV_GET_SLEEP_STATUS_PARAMS_VER;
+    const auto getResult = getStatus ? getStatus(device, &driver) : NVAPI_NO_IMPLEMENTATION;
+    const auto force = RealReflexForceState();
+    const auto reflex = std::format("Streamline={} | Force={} | {}", StreamlineLabel(),
+                                    force == ForceReflex::ForceEnable ? "ON" :
+                                    force == ForceReflex::ForceDisable ? "OFF" : "InGame",
+                                    ReflexReport(input, output, int(setResult), driver, int(getResult)));
     const auto ms = [](const Metric& m) { return m.n ? std::format("{:.2f}", m.MeanMs()) : std::string("n/a"); };
     const auto mode = multiplier < 0 ? std::string("unknown") : multiplier == 0 ? std::string("off")
                                                                               : std::format("{}x", multiplier);
@@ -76,7 +90,7 @@ void RecordFgTiming(IUnknown* device, double sleepUs, bool modeKnown, bool lowLa
         "Reflex Sleep {} ms ({} calls) | interval {} us",
         mode, fg.stateSeen.load() ? std::to_string(fg.presented.load()) : "n/a", w.frames, ms(w.gpuFrame),
         ms(w.active), ms(w.fg), ms(w.internalGap), ms(w.between), ms(w.simulation), ms(w.submit), ms(w.present),
-        ms(w.sleep), w.sleep.n, modeKnown ? std::to_string(capUs) : "n/a");
+        ms(w.sleep), w.sleep.n, output.known ? std::to_string(output.interval) : "n/a");
     if (generation.load() == session)
     {
         auto& display = Latest();
@@ -84,14 +98,15 @@ void RecordFgTiming(IUnknown* device, double sleepUs, bool modeKnown, bool lowLa
             std::lock_guard displayLock(display.mutex);
             display.session = session;
             display.updated = now;
-            display.text = text;
+            display.text = text + "\nReflex " + reflex;
         }
         auto line = text;
         std::replace(line.begin(), line.end(), '\n', ' ');
         LOG_INFO("[FG timings] {} | NVAPI {} | Reflex known={} lowLatency={} boost={} | peak ms: GPU frame {} "
                  "Present {} Sleep {} | samples: active {} FG {} Present {}",
-                 line, int(status), modeKnown, lowLatency, boost, w.gpuFrame.peak / 1000, w.present.peak / 1000,
+                 line, int(status), output.known, output.enabled, output.boost, w.gpuFrame.peak / 1000, w.present.peak / 1000,
                  w.sleep.peak / 1000, w.active.n, w.fg.n, w.present.n);
+        LOG_INFO("[FG Reflex] DLSS-G {} | {}", mode, reflex);
     }
     capture.start = now;
     w = {};
@@ -164,6 +179,7 @@ void Reflex::deinit()
     }
 
     device = nullptr;
+    last_set_result = NVAPI_NO_IMPLEMENTATION;
     LOG_INFO("Reflex deinitialized");
 }
 
@@ -187,6 +203,7 @@ void Reflex::apply_sleep_mode()
     params.bUseMinQueueTime = sleep_mode.use_min_queue_time;
 
     auto result = ReflexHooks::nvapiSetSleepMode(device, &params);
+    last_set_result = result;
     applied_enabled = params.bLowLatencyMode;
 
     LOG_INFO("Reflex sleep mode, low latency: {}, boost: {}, interval: {} us, result: {}", (int) params.bLowLatencyMode,
@@ -242,8 +259,9 @@ void Reflex::sleep(std::optional<uint32_t> frame_id)
     const double start = Util::MillisecondsNow();
     const auto result = ReflexHooks::nvapiSleep(device);
     const double elapsed = Util::MillisecondsNow() - start;
-    RecordFgTiming(device, result == NVAPI_OK ? elapsed * 1000 : -1, sleep_mode_known, applied_enabled,
-                   sleep_mode.low_latency_boost, sleep_mode.minimum_interval_us);
+    RecordFgTiming(device, result == NVAPI_OK ? elapsed * 1000 : -1,
+                   { sleep_mode_known, applied_enabled, sleep_mode.low_latency_boost, sleep_mode.minimum_interval_us },
+                   last_set_result, o_GetSleepStatus);
 }
 
 void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
@@ -257,8 +275,9 @@ void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
     {
         ReflexHooks::nvapiSetLatencyMarker(target, &params);
         if (params.markerType == SIMULATION_START && FgDiagnostics::Enabled())
-            RecordFgTiming(device ? device : target, -1, sleep_mode_known, applied_enabled, sleep_mode.low_latency_boost,
-                           sleep_mode.minimum_interval_us);
+            RecordFgTiming(device ? device : target, -1,
+                           { sleep_mode_known, applied_enabled, sleep_mode.low_latency_boost, sleep_mode.minimum_interval_us },
+                           last_set_result, o_GetSleepStatus);
     }
 }
 

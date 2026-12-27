@@ -4291,7 +4291,8 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
         ImGui::EndDisabled();
         ShowHelpMarker("Logs GPU Copy, VideoEncode, NVENC, known capture apps and overlays about every two seconds "
                        "even with the menu closed. A running app alone does not prove recording. Reflex timings "
-                       "require game markers. Compare FG off and on in the same scene. Turn off to stop monitoring.");
+                       "require game markers. Compare Streamline, Reflex input, output and driver status with FG off "
+                       "and on in the same scene. Turn off to stop monitoring.");
         if (enabled)
         {
             ImGui::TextWrapped("%s", FgCapture::Status().c_str());

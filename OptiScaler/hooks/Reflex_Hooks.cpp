@@ -760,6 +760,8 @@ void ReflexHooks::forgetSleepDevice(IUnknown* pDev)
 
     if (pDev != nullptr && _gameSleepDev == pDev)
         _gameSleepDev = nullptr;
+    if (_gameModeDevice == pDev)
+        _gameModeDevice = nullptr;
 
     if (pDev != nullptr && _ownSleepDev == pDev)
         _ownSleepDev = nullptr;
@@ -839,6 +841,7 @@ void ReflexHooks::preSetSleepMode(IUnknown* pDev, const NV_SET_SLEEP_MODE_PARAMS
 
     // The game's own mode, before the frame cap goes in: the cap's rule and the timings read it
     _gameSleepParams = params;
+    _gameModeDevice = pDev;
     _gameSleepDev = pDev;
 
     if (State::Instance().gameQuirks & GameQuirk::HitmanReflexHacks)

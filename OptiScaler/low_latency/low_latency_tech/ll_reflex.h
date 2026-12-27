@@ -25,6 +25,7 @@ class Reflex : public LowLatencyTech
     SleepMode sleep_mode {};
     bool sleep_mode_known = false;
     bool applied_enabled = false;
+    NvAPI_Status last_set_result = NVAPI_NO_IMPLEMENTATION;
 
     decltype(&NvAPI_D3D12_SetAsyncFrameMarker) o_SetAsyncFrameMarker = nullptr;
     decltype(&NvAPI_D3D_GetSleepStatus) o_GetSleepStatus = nullptr;
