@@ -5,6 +5,7 @@
 #include "NotificationsPage.h"
 #include "PluginsPage.h"
 #include <framegen/dlssg/DlssgTelemetry.h>
+#include <framegen/dlssg/FgDiagnostics.h>
 #include <dlssnr/DlssNr_ExposureScan.h>
 
 #include <algorithm>
@@ -4275,6 +4276,30 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
     auto& state = ctx.state;
     auto config = ctx.config;
     auto& menuResScale = ctx.menuResScale;
+
+    if (MenuCard card("DLSS-G diagnostics", menuResScale, false); card.IsOpen())
+    {
+        bool enabled = FgDiagnostics::Enabled();
+        ImGui::BeginDisabled(!enabled && state.api != DX12 && state.api != DX11);
+        if (ImGui::Checkbox("Log FG timings (this session)", &enabled))
+        {
+            FgDiagnostics::generation.fetch_add(1);
+            LOG_INFO("[FG timings] {}", enabled ? "started" : "stopped");
+        }
+        ImGui::EndDisabled();
+        ShowHelpMarker("Requires NVIDIA Reflex on DirectX. Logs two-second averages to OptiScaler.log, also with "
+                       "the menu closed. Compare FG off and on in the same scene. Gaps are outside the game's "
+                       "reported render work and can include other GPU work. They do not measure total GPU usage.");
+        if (enabled)
+        {
+            auto& display = FgDiagnostics::Latest();
+            std::lock_guard lock(display.mutex);
+            if (display.session != FgDiagnostics::generation.load() || Util::MillisecondsNow() - display.updated > 4000)
+                ImGui::TextWrapped("Waiting for D3D Reflex Sleep or simulation markers. No current sample.");
+            else
+                ImGui::TextWrapped("%s", display.text.c_str());
+        }
+    }
 
     const bool gameDlssgShown =
         !state.externalFrameGeneration && state.activeFgInput != FGInput::ForceXeLL &&

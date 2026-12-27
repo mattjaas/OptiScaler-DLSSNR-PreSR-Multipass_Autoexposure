@@ -3,6 +3,100 @@
 
 #include <hooks/LibraryLoad_Hooks.h>
 #include <nvapi/NvApiHooks.h>
+#include <framegen/dlssg/DlssgTelemetry.h>
+#include <framegen/dlssg/FgDiagnostics.h>
+#include <Util.h>
+#include <format>
+
+namespace
+{
+// Called only for real D3D Reflex. No GPU queries, fences or waits. Poll after
+// Sleep or a simulation marker so games without one of the two are covered.
+void RecordFgTiming(IUnknown* device, double sleepUs, bool modeKnown, bool lowLatency, bool boost, uint32_t capUs)
+{
+    using namespace FgDiagnostics;
+    struct Capture
+    {
+        std::mutex mutex;
+        uint64_t session = 0;
+        IUnknown* source = nullptr; // identity only
+        int multiplier = -1;
+        double start = 0, poll = 0;
+        History history;
+        Window window;
+        NV_LATENCY_RESULT_PARAMS report {};
+    };
+    static Capture capture;
+    std::unique_lock lock(capture.mutex, std::try_to_lock);
+    const auto session = generation.load(std::memory_order_relaxed);
+    if (!lock || !(session & 1) || !device)
+        return;
+    const auto& fg = DlssgTelemetry::Get();
+    const bool known = fg.optionsSeen.load(std::memory_order_acquire) && fg.result.load() == 0;
+    const int multiplier = !known ? -1 : fg.active.load() ? int(fg.sent.load()) + 1 : 0;
+    const double now = Util::MillisecondsNow();
+    if (capture.session != session || capture.source != device || capture.multiplier != multiplier ||
+        now - capture.poll > 1500)
+    {
+        capture.session = session;
+        capture.source = device;
+        capture.multiplier = multiplier;
+        // Let the driver's delayed history drain after a session or FG change.
+        capture.start = now + 500;
+        capture.poll = now - 250;
+        capture.history = {};
+        capture.window = {};
+    }
+
+    if (now < capture.start)
+        return;
+    auto& w = capture.window;
+    if (sleepUs >= 0)
+        w.sleep.Add(sleepUs);
+    if (now - capture.poll < 250)
+        return;
+    capture.poll = now;
+    auto& report = capture.report;
+    report = {};
+    report.version = NV_LATENCY_RESULT_PARAMS_VER;
+    const auto status = ReflexHooks::nvapiGetLatency(device, &report);
+    if (status == NVAPI_OK)
+        capture.history.Read(report.frameReport, w);
+    if (now - capture.start < 2000)
+        return;
+
+    const auto ms = [](const Metric& m) { return m.n ? std::format("{:.2f}", m.MeanMs()) : std::string("n/a"); };
+    const auto mode = multiplier < 0 ? std::string("unknown") : multiplier == 0 ? std::string("off")
+                                                                              : std::format("{}x", multiplier);
+    const auto text = std::format(
+        "DLSS-G setting {} | last presented {} | {} reports\n"
+        "GPU frame {} ms | active {} ms | FG {} ms\n"
+        "Gaps in render {} ms | between renders {} ms\n"
+        "CPU sim {} ms | submit {} ms | Present {} ms\n"
+        "Reflex Sleep {} ms ({} calls) | interval {} us",
+        mode, fg.stateSeen.load() ? std::to_string(fg.presented.load()) : "n/a", w.frames, ms(w.gpuFrame),
+        ms(w.active), ms(w.fg), ms(w.internalGap), ms(w.between), ms(w.simulation), ms(w.submit), ms(w.present),
+        ms(w.sleep), w.sleep.n, modeKnown ? std::to_string(capUs) : "n/a");
+    if (generation.load() == session)
+    {
+        auto& display = Latest();
+        {
+            std::lock_guard displayLock(display.mutex);
+            display.session = session;
+            display.updated = now;
+            display.text = text;
+        }
+        auto line = text;
+        std::replace(line.begin(), line.end(), '\n', ' ');
+        LOG_INFO("[FG timings] {} | NVAPI {} | Reflex known={} lowLatency={} boost={} | peak ms: GPU frame {} "
+                 "Present {} Sleep {} | samples: active {} FG {} Present {}",
+                 line, int(status), modeKnown, lowLatency, boost, w.gpuFrame.peak / 1000, w.present.peak / 1000,
+                 w.sleep.peak / 1000, w.active.n, w.fg.n, w.present.n);
+    }
+    capture.start = now;
+    w = {};
+}
+} // namespace
 
 bool ReflexDriverReady()
 {
@@ -140,7 +234,16 @@ void Reflex::sleep(std::optional<uint32_t> frame_id)
     if (sleep_mode_known && is_enabled() != applied_enabled)
         apply_sleep_mode();
 
-    ReflexHooks::nvapiSleep(device);
+    if (!FgDiagnostics::Enabled())
+    {
+        ReflexHooks::nvapiSleep(device);
+        return;
+    }
+    const double start = Util::MillisecondsNow();
+    const auto result = ReflexHooks::nvapiSleep(device);
+    const double elapsed = Util::MillisecondsNow() - start;
+    RecordFgTiming(device, result == NVAPI_OK ? elapsed * 1000 : -1, sleep_mode_known, applied_enabled,
+                   sleep_mode.low_latency_boost, sleep_mode.minimum_interval_us);
 }
 
 void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
@@ -151,7 +254,12 @@ void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
     params.markerType = (NV_LATENCY_MARKER_TYPE) marker_params.marker_type; // Enums match
 
     if (auto target = pDevice != nullptr ? pDevice : device)
+    {
         ReflexHooks::nvapiSetLatencyMarker(target, &params);
+        if (params.markerType == SIMULATION_START && FgDiagnostics::Enabled())
+            RecordFgTiming(device ? device : target, -1, sleep_mode_known, applied_enabled, sleep_mode.low_latency_boost,
+                           sleep_mode.minimum_interval_us);
+    }
 }
 
 void Reflex::set_async_marker(IUnknown* pCommandQueue, const MarkerParams& marker_params)
