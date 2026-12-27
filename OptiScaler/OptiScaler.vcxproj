@@ -348,6 +348,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="framegen\dlssg\DLSSG_Dx12.h" />
     <ClInclude Include="framegen\dlssg\DlssgTelemetry.h" />
     <ClInclude Include="framegen\dlssg\FgDiagnostics.h" />
+    <ClInclude Include="framegen\dlssg\FgCapture.h" />
     <ClInclude Include="framegen\dlssg\Kcd2Hdr.h" />
     <ClInclude Include="framegen\mfgunlock\hde\hde64.h" />
     <ClInclude Include="framegen\mfgunlock\hde\pstdint.h" />
@@ -822,6 +823,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="hooks\Amdxc64_Hooks.cpp" />
     <ClCompile Include="framegen\dlssg\DLSSG_Common.cpp" />
     <ClCompile Include="framegen\dlssg\DLSSG_Dx12.cpp" />
+    <ClCompile Include="framegen\dlssg\FgCapture.cpp" />
     <ClCompile Include="framegen\dlssg\Kcd2Hdr.cpp" />
     <ClCompile Include="framegen\dlssg\DLSSG_Vk.cpp" />
     <ClCompile Include="framegen\ffx\FSRFG_Dx12.cpp" />

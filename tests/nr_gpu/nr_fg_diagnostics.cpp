@@ -1,5 +1,6 @@
 #include "pch.h"
 #include <framegen/dlssg/FgDiagnostics.h>
+#include <framegen/dlssg/FgCapture.h>
 
 // Host only. Synthetic driver timestamps in microseconds.
 struct Report
@@ -15,6 +16,24 @@ int main()
     using namespace FgDiagnostics;
     if (Enabled())
         return 1;
+    if (!FgCapture::KnownProcess(L"steelseriesgg.EXE") || FgCapture::KnownProcess(L"notobs64.exe"))
+        return 21;
+    FgCapture::Sample sample;
+    LUID adapter { 42, 0 };
+    sample.Read(adapter, L"pid_3_luid_0x00000000_0x0000002b_phys_0_eng_1_engtype_Copy", 44);
+    sample.Read(adapter, L"pid_3_luid_0x0_0x2a_phys_0_eng_1_engtype_Copy", NAN);
+    sample.Read(adapter, L"pid_3_luid_0x0_0x2a_phys_0_eng_1_engtype_3D", 78);
+    if (sample.copy.Peak() != -1 || sample.encode.Peak() != -1)
+        return 22;
+    sample.Read(adapter, L"pid_3_luid_0x00000000_0x0000002a_phys_0_eng_1_engtype_Copy", 44);
+    sample.Read(adapter, L"pid_4_luid_0x0_0x2a_phys_0_eng_1_engtype_Copy#1", 10);
+    sample.Read(adapter, L"pid_4_luid_0x0_0x2a_phys_1_eng_1_engtype_Copy", 40);
+    sample.Read(adapter, L"pid_5_luid_0x0_0x2a_phys_0_eng_3_engtype_videoencode", 0);
+    if (sample.copy.Peak() != 54 || sample.copy.clients[4] != 50 || sample.encode.Peak() != 0)
+        return 23;
+    sample.Read(adapter, L"pid_5_luid_0x0_0x2a_phys_0_eng_3_engtype_VideoEncode", 102);
+    if (sample.encode.Peak() != 100)
+        return 24;
     generation.fetch_add(1);
     if (!Enabled())
         return 2;

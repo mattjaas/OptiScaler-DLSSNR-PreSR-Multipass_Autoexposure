@@ -2,13 +2,40 @@
 
 Open **Frame Generation → DLSS-G diagnostics** and enable **Log FG timings (this session)**.
 The switch starts off each launch. The menu can be closed while recording. Turn it off
-to stop. The feature needs a DirectX game sending Sleep or simulation markers through
+to stop. Only the timing report needs a DirectX game sending Sleep or simulation markers through
 OptiScaler's NVIDIA Reflex output. The control is disabled outside D3D11 and D3D12.
 
 Use the same scene, resolution, refresh rate, frame cap and Reflex settings. After
 warming up, record 20 seconds each with FG off, on, on, then off. Let each change
 settle before comparing windows. Save the lines containing `[FG timings]` from
-`OptiScaler.log` at Info level. Record displayed FPS and GPU utilisation separately.
+`OptiScaler.log` at Info level together with the corresponding `[FG capture]` lines.
+Record displayed FPS separately.
+
+## Capture and overlays
+
+The same switch starts a below-normal priority worker. It samples about every two
+seconds even without Reflex. Off signals cancellation without waiting on the render
+thread. After any in-flight call finishes the worker releases its counters, driver
+library references and thread. No worker, timer, process scan or counter query runs
+by default. The existing Reflex enable check is unchanged.
+
+- Apps lists recognised recording, overlay and monitoring programs with PIDs.
+  Modules lists known DLLs loaded in the game. Neither proves recording. Only
+  allowlisted names are logged. Other clients are shown by PID. No screen pixels,
+  window titles or paths are collected.
+- Copy and VideoEncode use Windows GPU Engine counters on the primary adapter.
+  Each shows the busiest engine after summing clients on that engine. Client
+  percentages sum across engines and can exceed 100%. Small unknown clients
+  below 1% are omitted from the breakdown. Missing counters appear as n/a.
+- NVIDIA indices are NVML device indices, which can differ from Windows numbering.
+  GPU and NVENC usage are driver samples with independent averaging periods.
+  Sessions show encoder owners, resolution and average FPS when available.
+  An encoder may be active for streaming or another application. Software recording
+  can leave NVENC idle.
+
+For example, disable Moments capture while keeping FG on and repeat the same
+camera movement. Compare encoder sessions, Copy, GPU and frame timings before
+and after. Re-enable capture and repeat to check whether the effect returns.
 
 The driver history is sampled at most four times a second. Each line summarises
 about two seconds of fresh reports. A new session, device or reported FG setting

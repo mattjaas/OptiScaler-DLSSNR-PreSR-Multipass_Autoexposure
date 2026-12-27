@@ -6,6 +6,7 @@
 #include "PluginsPage.h"
 #include <framegen/dlssg/DlssgTelemetry.h>
 #include <framegen/dlssg/FgDiagnostics.h>
+#include <framegen/dlssg/FgCapture.h>
 #include <dlssnr/DlssNr_ExposureScan.h>
 
 #include <algorithm>
@@ -4283,15 +4284,17 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
         ImGui::BeginDisabled(!enabled && state.api != DX12 && state.api != DX11);
         if (ImGui::Checkbox("Log FG timings (this session)", &enabled))
         {
-            FgDiagnostics::generation.fetch_add(1);
+            const auto session = FgDiagnostics::generation.fetch_add(1) + 1;
+            FgCapture::Switch(session, enabled ? IdentifyGpu::getPrimaryGpu().luid : LUID {});
             LOG_INFO("[FG timings] {}", enabled ? "started" : "stopped");
         }
         ImGui::EndDisabled();
-        ShowHelpMarker("Requires NVIDIA Reflex on DirectX. Logs two-second averages to OptiScaler.log, also with "
-                       "the menu closed. Compare FG off and on in the same scene. Gaps are outside the game's "
-                       "reported render work and can include other GPU work. They do not measure total GPU usage.");
+        ShowHelpMarker("Logs GPU Copy, VideoEncode, NVENC, known capture apps and overlays about every two seconds "
+                       "even with the menu closed. A running app alone does not prove recording. Reflex timings "
+                       "require game markers. Compare FG off and on in the same scene. Turn off to stop monitoring.");
         if (enabled)
         {
+            ImGui::TextWrapped("%s", FgCapture::Status().c_str());
             auto& display = FgDiagnostics::Latest();
             std::lock_guard lock(display.mutex);
             if (display.session != FgDiagnostics::generation.load() || Util::MillisecondsNow() - display.updated > 4000)
