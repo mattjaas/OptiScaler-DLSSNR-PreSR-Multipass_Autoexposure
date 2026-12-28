@@ -10,6 +10,7 @@ struct Report
     uint64_t simStartTime = 0, simEndTime = 0, renderSubmitStartTime = 0, renderSubmitEndTime = 0;
     uint64_t presentStartTime = 0, presentEndTime = 0;
     uint64_t inputSampleTime = 0;
+    uint64_t frameID = 0;
 };
 
 int main()
@@ -46,6 +47,12 @@ int main()
     SelectSleep(true, true, AdaptiveVersion::V3);
     if (std::string(VariantLabel(SleepEpoch())) != "V3" || !Adaptive(SleepEpoch()) || sleep() != 0 || calls != 2)
         return 57;
+    if (!PaceAtSleep(SleepEpoch()) || PaceAtMarker(SleepEpoch()))
+        return 71;
+    SelectSleep(true, true, AdaptiveVersion::V4);
+    if (!PaceAtMarker(SleepEpoch()) || PaceAtSleep(SleepEpoch()) || std::string(VariantLabel(SleepEpoch())) != "V4" ||
+        sleep() != 0 || calls != 2)
+        return 72;
     SelectSleep(true, true);
     if (original == SleepEpoch() || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 46;
@@ -169,6 +176,68 @@ int main()
     v3.Update(25000, 24000, 10000, 53000, 28000, 0);
     if (v3.Plan(0))
         return 68;
+    AdaptiveBudgetV4 v4;
+    if (v4.Accept(0) || !v4.Accept(11) || v4.Accept(11))
+        return 73;
+    auto updateV4 = [&](double frame, double active, double cpu, double latency) {
+        Window batch;
+        for (int i = 0; i < 7; ++i)
+        {
+            ++batch.frames;
+            batch.gpuFrame.Add(frame);
+            batch.active.Add(active);
+            batch.simulation.Add(cpu);
+            batch.simToGpuEnd.Add(latency);
+        }
+        v4.Update(batch);
+    };
+    // Same 21.95 ms cadence in two gameplay windows. No Sleep or Present required.
+    for (int i = 0; i < 4; ++i)
+        updateV4(21950, 21440, 19140, 62760);
+    if (v4.Plan(17000))
+        return 74;
+    updateV4(21950, 21440, 19140, 62760);
+    if (v4.Plan(20000) < 1900 || v4.Plan(0) > 2461 || v4.Plan(23000) || v4.Plan(NAN))
+        return 75;
+    updateV4(21950, 21230, 10560, 45990);
+    if (v4.Plan(21950) != 0)
+        return 76;
+    updateV4(21950, 21440, 21800, 62000);
+    if (v4.Plan(0))
+        return 77;
+    updateV4(27000, 20500, 18000, 65000);
+    if (v4.Plan(0))
+        return 78;
+    updateV4(21950, 21440, 16000, 62000);
+    v4.Update({});
+    if (v4.Plan(0) || !v4.Accept(1) || v4.warmup != 0)
+        return 79;
+    // Controlled producer with slack, then an abrupt CPU stall. A long
+    // iteration must not carry a sleep debt into the following one.
+    for (int i = 0; i < 4; ++i)
+        updateV4(23500, 22000, 4000, 64790);
+    double offset = 0;
+    for (int batch = 0; batch < 45; ++batch)
+    {
+        updateV4(23500, 22000, 4000, 64790 - offset);
+        for (int frame = 0; frame < 7; ++frame)
+        {
+            double us = v4.Plan(23500 - offset);
+            if (us < 0 || us > offset + 401 || us > 19151)
+                return 82;
+            offset = us < 250 ? 0 : us;
+        }
+    }
+    if (64790 - offset > 50000 || 64790 - offset < 46000 || v4.Plan(36000) || v4.Plan(23500) > 400)
+        return 83;
+    updateV4(23500, 22000, 23000, 65000);
+    if (v4.Plan(4000) > 151)
+        return 84;
+    MarkerCosts costs;
+    costs.Save(263, 3500);
+    costs.Save(7, 1200);
+    if (costs.Lookup(263) != -1 || costs.Lookup(7) != 1200 || costs.Lookup(0) != -1)
+        return 80;
     FrameTimes times;
     if (times.P99Ms() != -1)
         return 54;
@@ -254,7 +323,10 @@ int main()
         return 3;
     data[1] = { 11500, 20000, 10000, 8000, 1000, 1000, 3000, 4000, 6000, 7000, 7500 };
     data[1].inputSampleTime = 500;
-    history.Read(data, w);
+    data[1].frameID = 7;
+    history.Read(data, w, nullptr, &costs);
+    if (w.arrivalToGpuEnd.MeanMs() != 20.2 || w.arrivalToGpuEnd.n != 1)
+        return 81;
     history.Read(data, w);
     if (w.frames != 1 || w.gpuFrame.MeanMs() != 10 || w.active.MeanMs() != 8 || w.fg.MeanMs() != 1 ||
         w.internalGap.MeanMs() != 0.5 || w.between.MeanMs() != 1.5 || w.simulation.MeanMs() != 2 ||
@@ -278,5 +350,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive V1/V2/V3, P99, Sleep bypass, Reflex, GPU clients, history and GPU gaps\n";
+    std::cout << "PASS: adaptive V1/V2/V3/V4, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
 }

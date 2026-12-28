@@ -37,7 +37,7 @@ class Reflex : public LowLatencyTech
     struct Pacer;
     std::mutex pacerMutex;
     std::unique_ptr<Pacer> pacer;
-    double adaptiveWait(uint64_t epoch);
+    double adaptiveWait(uint64_t epoch, uint64_t markerId = 0);
 
   public:
     Reflex();

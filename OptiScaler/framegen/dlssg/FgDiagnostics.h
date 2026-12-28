@@ -19,12 +19,16 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
-enum class AdaptiveVersion : unsigned { V1, V2, V3 };
+enum class AdaptiveVersion : unsigned { V1, V2, V3, V4 };
 inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 3); }
+inline bool PaceAtMarker(uint64_t epoch) { return Adaptive(epoch) && Version(epoch) == AdaptiveVersion::V4; }
+inline bool PaceAtSleep(uint64_t epoch) { return Adaptive(epoch) && !PaceAtMarker(epoch); }
 inline const char* VariantLabel(uint64_t epoch)
 {
     if (!Adaptive(epoch))
         return BypassSleep(epoch) ? "Bypass" : "Native";
+    if (PaceAtMarker(epoch))
+        return "V4";
     return Version(epoch) == AdaptiveVersion::V3 ? "V3" : Version(epoch) == AdaptiveVersion::V2 ? "V2" : "V1";
 }
 // Single writer (menu). Advance even when returning to the same mode between frames.
@@ -82,7 +86,8 @@ struct Metric
 struct Window
 {
     Metric sleep, simulation, submit, present, gpuFrame, active, internalGap, between, fg;
-    Metric adaptiveWait, simToGpuEnd, inputToGpuEnd;
+    Metric adaptiveWait, simToGpuEnd, inputToGpuEnd, arrivalToGpuEnd;
+    unsigned delayed = 0;
     unsigned frames = 0;
 };
 
@@ -129,6 +134,24 @@ struct GameplaySamples
     }
 };
 
+// Match pre-marker time to the delayed driver history by frame ID. Never
+// attribute a different frame's wait when a ring slot has been overwritten.
+struct MarkerCosts
+{
+    struct Entry { uint64_t id = 0; double us = 0; };
+    std::array<Entry, 256> entries {};
+    void Save(uint64_t id, double us)
+    {
+        if (id && us >= 0 && us < 500000)
+            entries[id % entries.size()] = { id, us };
+    }
+    double Lookup(uint64_t id) const
+    {
+        const auto& entry = entries[id % entries.size()];
+        return id && entry.id == id ? entry.us : -1;
+    }
+};
+
 struct History
 {
     uint64_t lastEnd = 0;
@@ -137,7 +160,8 @@ struct History
     // NVAPI returns a rolling history, oldest first. Seed with the last completed
     // frame to exclude reports preceding the switch. Ignore repeated and partial
     // reports. Frame IDs can restart when a game recreates its swapchain.
-    template <class Reports> void Read(const Reports& reports, Window& w, GameplaySamples* times = nullptr)
+    template <class Reports> void Read(const Reports& reports, Window& w, GameplaySamples* times = nullptr,
+                                       const MarkerCosts* costs = nullptr)
     {
         for (const auto& r : reports)
         {
@@ -150,6 +174,12 @@ struct History
             ++w.frames;
             w.simulation.Span(r.simStartTime, r.simEndTime);
             w.simToGpuEnd.Span(r.simStartTime, end);
+            if (costs && r.simStartTime && end > r.simStartTime)
+            {
+                const double cost = costs->Lookup(r.frameID);
+                if (cost >= 0)
+                    w.arrivalToGpuEnd.Add(double(end - r.simStartTime) + cost);
+            }
             w.inputToGpuEnd.Span(r.inputSampleTime, end);
             w.submit.Span(r.renderSubmitStartTime, r.renderSubmitEndTime);
             w.present.Span(r.presentStartTime, r.presentEndTime);
@@ -339,6 +369,87 @@ struct AdaptiveBudgetV3
         return std::clamp(period + correction - wakeError - sinceLastReturn, 0.0, std::min(24000.0, 0.92 * period));
     }
 
+    void ObserveWake(double requested, double elapsed)
+    {
+        if (elapsed >= requested && elapsed - requested < 2000)
+            wakeError += 0.25 * (std::min(500.0, elapsed - requested) - wakeError);
+    }
+};
+
+// V4 uses only simulation markers. Present can be near zero even with a
+// long render queue. Estimate available headroom from actual GPU work,
+// simulation duration and the time already spent since the previous release.
+struct AdaptiveBudgetV4
+{
+    unsigned warmup = 0;
+    double baseline = 0, period = 0, phase = 0, wakeError = 0, limit = 0;
+    uint64_t lastMarker = 0;
+
+    bool Accept(uint64_t id)
+    {
+        if (!id || id == lastMarker)
+            return false;
+        if (id < lastMarker)
+            *this = {};
+        lastMarker = id;
+        return true;
+    }
+
+    void Update(const Window& w)
+    {
+        const unsigned n = w.frames;
+        limit = 0;
+        if (!n || w.gpuFrame.n != n || w.active.n != n || w.simToGpuEnd.n != n)
+            return;
+        const double frame = w.gpuFrame.sum / n, active = w.active.sum / n;
+        const double latency = w.simToGpuEnd.sum / n;
+        if (!(frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
+              latency >= active && latency <= 8 * frame))
+            return;
+        const double gap = 1 - active / frame;
+        if (warmup < 4)
+        {
+            baseline += std::min(gap, 0.075) * 0.25;
+            ++warmup;
+            return;
+        }
+        const double estimate = std::min(frame, active / (1 - baseline));
+        if (!period || estimate < period * 0.93 || estimate > period * 1.12)
+        {
+            period = estimate;
+            phase = 0;
+        }
+        else
+            period += (estimate < period ? 0.7 : 0.45) * (estimate - period);
+
+        // Aim for 48 ms when the cadence permits it. Avoid needlessly
+        // chasing an even shorter queue at high frame rates.
+        const double target = std::clamp(48000.0, 1.90 * period, 2.25 * period);
+        const double error = latency - target;
+        const double cpu = w.simulation.n ? w.simulation.sum / w.simulation.n : 0;
+        const double excess = gap - baseline;
+        if (excess > 0.045 || w.gpuFrame.peak > 1.45 * period || cpu >= 0.99 * period ||
+            latency < 1.72 * period)
+        {
+            phase = 0;
+            return;
+        }
+        // Move the release gradually. Stop increasing it on persistent idle
+        // time and retreat before queue depletion. Never sleep to catch up.
+        const double step = std::min(400.0, period * 0.018);
+        double correction = std::clamp(0.35 * error / n, -2 * step, step);
+        if (excess > 0.012 || w.gpuFrame.peak > 1.22 * period || cpu > 0.95 * period)
+            correction = std::min(correction, -step);
+        phase += (correction < phase ? 0.8 : 0.55) * (correction - phase);
+        limit = std::clamp(period - cpu - 350, 0.0, std::min(24000.0, 0.90 * period));
+    }
+
+    double Plan(double elapsed) const
+    {
+        if (!(elapsed >= 0 && elapsed < period + phase))
+            return 0;
+        return std::clamp(period + phase - wakeError - elapsed, 0.0, limit);
+    }
     void ObserveWake(double requested, double elapsed)
     {
         if (elapsed >= requested && elapsed - requested < 2000)

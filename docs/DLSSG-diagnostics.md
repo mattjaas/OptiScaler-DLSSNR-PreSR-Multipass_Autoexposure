@@ -31,9 +31,9 @@ does not confirm a bypass took place. Skipped calls contribute no Sleep duration
 
 With native DLSS-G active, select **Bypass Reflex Sleep** and then **Adaptive CPU wait**
 on the D3D Reflex output. Both switches default to off each launch. Turning off the
-parent clears both. Adaptive mode works independently of logging. It only waits on
-the D3D Reflex output's Sleep path. Other intercepted bypass calls still return
-immediately. Missing FG telemetry or sustained missing timing data leaves full bypass.
+parent clears both. Adaptive mode works independently of logging. V1–V3 wait on
+the D3D Reflex output's Sleep path. V4 waits at simulation start. Missing FG
+telemetry or sustained missing timing data leaves full bypass.
 
 The controller polls NVAPI frame history at most once per 160 ms while active.
 The original V1 learns the GPU's non-active fraction over three batches with no added wait.
@@ -54,7 +54,7 @@ does not prove an improvement. Revert to full bypass if throughput suffers.
 
 ### Choosing an adaptive variant
 
-Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1, V2 or V3
+Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1, V2, V3 or V4
 under **Adaptive variant**. The selector requires active native DLSS-G and D3D
 Reflex output. The options are session-only. Clearing either parent returns the
 selection to V1. Each change resets timing history.
@@ -74,7 +74,25 @@ on each Sleep call, so elapsed CPU work reduces the remaining wait. The request
 cannot exceed 92% of the estimated period or 24 ms. Missing simulation markers
 leave full bypass active. Reaching 50 ms depends on the workload and frame rate.
 
-Compare V2/V3/V3/V2 with the same camera and settings. Allow 6 seconds to settle
+V4 uses the D3D Reflex SIMULATION_START marker with a nonzero frame ID, even
+when the game does not call Sleep. It bypasses Sleep without an additional wait
+there. The marker is forwarded after the wait. V4 warms up over four batches,
+aims for 48 ms bounded to 1.90–2.25 rendered frames, and limits delay using
+elapsed CPU time, the available simulation timing and GPU workload. Long CPU
+simulation, large idle gaps, severe frame spikes or missing timing batches
+can suppress waiting. V4 does not require long Present calls. The requested
+wait is capped at 90% of the estimated period and 24 ms.
+
+In `[FG gameplay]`, `site` identifies where the selected variant can wait.
+`delayed` counts actual waits over eligible samples. In V4, `skipped=0` is
+normal if the game stops calling Sleep. `Marker entry to GPU end` adds the
+measured pre-marker overhead and wait to the simulation interval using matching
+driver frame IDs. Check the matched count. Neither metric proves a reduction
+in input latency. If input is sampled before this marker, a shorter reported
+simulation interval may simply reflect the shifted timestamp and input latency
+can increase. Compare steering response and actual displayed frame pacing.
+
+Compare V3/V4/V4/V3 with the same camera and settings. Allow 6 seconds to settle
 and record 20 seconds per segment. Then repeat a 60–90 second gameplay route
 with turns and changing CPU load for each mode. Keep the route comparison
 separate from static results. The log shows `variant` and the nearest-rank
