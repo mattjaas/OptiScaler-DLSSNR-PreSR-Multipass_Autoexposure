@@ -53,6 +53,12 @@ int main()
     if (!PaceAtMarker(SleepEpoch()) || PaceAtSleep(SleepEpoch()) || std::string(VariantLabel(SleepEpoch())) != "V4" ||
         sleep() != 0 || calls != 2)
         return 72;
+    SelectSleep(true, true, AdaptiveVersion::V5);
+    const auto fifth = SleepEpoch();
+    SelectSleep(true, true, AdaptiveVersion::V5);
+    if (fifth == SleepEpoch() || !PaceAtMarker(SleepEpoch()) || PaceAtSleep(SleepEpoch()) ||
+        std::string(VariantLabel(SleepEpoch())) != "V5")
+        return 85;
     SelectSleep(true, true);
     if (original == SleepEpoch() || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 46;
@@ -233,6 +239,61 @@ int main()
     updateV4(23500, 22000, 23000, 65000);
     if (v4.Plan(4000) > 151)
         return 84;
+
+    AdaptiveBudgetV5 v5;
+    v5.lastMarker = 10;
+    if (!v5.NeedsReset(11, true) || !v5.NeedsReset(9, false) || v5.NeedsReset(11, false))
+        return 86;
+    v5.nr = true;
+    if (!v5.NeedsReset(11, false))
+        return 87;
+    auto updateV5 = [&](double frame, double active, double latency) {
+        Window batch;
+        for (int i = 0; i < 7; ++i)
+        {
+            ++batch.frames;
+            batch.gpuFrame.Add(frame);
+            batch.active.Add(active);
+            batch.simulation.Add(22900);
+            batch.simToGpuEnd.Add(latency);
+        }
+        v5.Update(batch);
+    };
+    for (int i = 0; i < 4; ++i)
+        updateV5(23500, 22200, 64790);
+    if (v5.Plan(4000))
+        return 88;
+    offset = 0;
+    for (int i = 0; i < 24; ++i)
+    {
+        updateV5(23500, 22200, 64790 - offset);
+        if (v5.limit > (i + 1) * 1800 || v5.Plan(NAN))
+            return 89;
+        for (int j = 0; j < 7; ++j)
+        {
+            const double us = v5.Plan(23500 - offset);
+            offset = us >= 250 ? us : 0;
+        }
+    }
+    if (64790 - offset > 50000 || 64790 - offset < 46000)
+        return 90;
+    updateV5(26000, 22200, 65000);
+    if (v5.Plan(4000))
+        return 91;
+    for (int i = 0; i < 2; ++i)
+    {
+        updateV5(23500, 22200, 64790);
+        if (v5.Plan(4000))
+            return 92;
+    }
+    updateV5(23500, 22200, 64790);
+    if (!v5.Plan(4000) || v5.Plan(34000) || v5.Plan(4000))
+        return 93;
+    for (int i = 0; i < 3; ++i)
+        updateV5(23500, 22200, 64790);
+    v5.Update({});
+    if (v5.Plan(4000))
+        return 94;
     MarkerCosts costs;
     costs.Save(263, 3500);
     costs.Save(7, 1200);
@@ -350,5 +411,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive V1/V2/V3/V4, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
+    std::cout << "PASS: adaptive V1/V2/V3/V4/V5, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
 }

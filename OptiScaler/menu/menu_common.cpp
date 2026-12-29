@@ -4320,7 +4320,7 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
         ShowHelpMarker("Experimental. Requires Bypass Reflex Sleep, D3D Reflex output and native DLSS-G. "
                        "Moves some waiting before simulation to reduce input lag. Backs off if GPU gaps grow. "
                        "May affect FPS or pacing. Missing timings leave full bypass active. This session only.");
-        static constexpr const char* versions[] = { "V1", "V2", "V3", "V4" };
+        static constexpr const char* versions[] = { "V1", "V2", "V3", "V4", "V5" };
         int variant = static_cast<int>(FgDiagnostics::Version(FgDiagnostics::SleepEpoch()));
         ImGui::BeginDisabled(!adaptive || !canPace);
         if (ImGui::Combo("Adaptive variant", &variant, versions, IM_ARRAYSIZE(versions)))
@@ -4330,9 +4330,10 @@ void MenuCommon::RenderFrameGenerationFooter(RenderMenuContext& ctx)
         }
         ImGui::EndDisabled();
         ShowHelpMarker("Requires Adaptive CPU wait. V1 uses GPU gaps and Present. V2 adjusts timing on slow frames. "
-                       "V3 smooths isolated peaks. V1-V3 need game Sleep calls. V4 uses simulation start instead, "
-                       "even if Sleep is absent. It may add latency if the game reads input before the marker. "
-                       "V2-V4 need simulation markers. Missing data leaves full bypass active.");
+                       "V3 smooths isolated peaks. V1-V3 need game Sleep calls. V4 and V5 wait at simulation start. "
+                       "V5 gradually increases the wait while GPU timing stays stable and relearns it when NR changes. "
+                       "Waiting can add latency if input is read before the marker. "
+                       "V2-V5 need simulation markers. Missing data leaves full bypass active.");
         if (adaptive && !canPace)
             ImGui::TextWrapped("Adaptive wait inactive. Full bypass remains enabled.");
         if (enabled)

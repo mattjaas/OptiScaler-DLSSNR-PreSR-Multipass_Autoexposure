@@ -19,14 +19,19 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
-enum class AdaptiveVersion : unsigned { V1, V2, V3, V4 };
-inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 3); }
-inline bool PaceAtMarker(uint64_t epoch) { return Adaptive(epoch) && Version(epoch) == AdaptiveVersion::V4; }
+enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5 };
+inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 7); }
+inline bool PaceAtMarker(uint64_t epoch)
+{
+    return Adaptive(epoch) && (Version(epoch) == AdaptiveVersion::V4 || Version(epoch) == AdaptiveVersion::V5);
+}
 inline bool PaceAtSleep(uint64_t epoch) { return Adaptive(epoch) && !PaceAtMarker(epoch); }
 inline const char* VariantLabel(uint64_t epoch)
 {
     if (!Adaptive(epoch))
         return BypassSleep(epoch) ? "Bypass" : "Native";
+    if (Version(epoch) == AdaptiveVersion::V5)
+        return "V5";
     if (PaceAtMarker(epoch))
         return "V4";
     return Version(epoch) == AdaptiveVersion::V3 ? "V3" : Version(epoch) == AdaptiveVersion::V2 ? "V2" : "V1";
@@ -34,7 +39,7 @@ inline const char* VariantLabel(uint64_t epoch)
 // Single writer (menu). Advance even when returning to the same mode between frames.
 inline void SelectSleep(bool bypass, bool adaptive, AdaptiveVersion version = AdaptiveVersion::V1)
 {
-    const auto next = (SleepEpoch() & ~uint64_t(15)) + 16;
+    const auto next = (SleepEpoch() & ~uint64_t(31)) + 32;
     const unsigned mode = !bypass ? 0 : !adaptive ? 1 : 3 | (static_cast<unsigned>(version) << 2);
     sleepEpoch.store(next | mode, std::memory_order_relaxed);
 }
@@ -453,6 +458,90 @@ struct AdaptiveBudgetV4
     void ObserveWake(double requested, double elapsed)
     {
         if (elapsed >= requested && elapsed - requested < 2000)
+            wakeError += 0.25 * (std::min(500.0, elapsed - requested) - wakeError);
+    }
+};
+
+// V5 learns the natural idle fraction before delaying simulation. The CPU
+// marker duration can include blocking, so use actual elapsed time at entry.
+struct AdaptiveBudgetV5
+{
+    uint64_t lastMarker = 0;
+    bool nr = false;
+    unsigned warmup = 0, cooldown = 0;
+    double baseline = 0, period = 0, phase = 0, limit = 0, wakeError = 0;
+
+    bool NeedsReset(uint64_t id, bool enabled) const
+    {
+        return lastMarker && (id < lastMarker || nr != enabled);
+    }
+
+    void Retreat()
+    {
+        phase = limit = 0;
+        cooldown = 2;
+    }
+
+    void Update(const Window& w)
+    {
+        const unsigned n = w.frames;
+        if (!n || w.gpuFrame.n != n || w.active.n != n || w.simToGpuEnd.n != n)
+            return Retreat();
+        const double frame = w.gpuFrame.sum / n, active = w.active.sum / n;
+        const double latency = w.simToGpuEnd.sum / n;
+        if (!(frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
+              latency >= active && latency <= 8 * frame))
+            return Retreat();
+        const double gap = 1 - active / frame;
+        if (warmup < 4)
+        {
+            baseline += std::min(gap, 0.075) * 0.25;
+            ++warmup;
+            return;
+        }
+        // Never learn a longer period from idle time introduced by pacing.
+        const double estimate = std::min(frame, active / (1 - baseline));
+        if (period && (estimate < 0.90 * period || estimate > 1.15 * period))
+        {
+            period = estimate;
+            return Retreat();
+        }
+        period = period ? period + (estimate < period ? 0.8 : 0.5) * (estimate - period) : estimate;
+        const double excess = gap - baseline;
+        if (excess > 0.035 || w.gpuFrame.peak > 1.40 * period || latency < 1.25 * period)
+            return Retreat();
+        if (cooldown)
+        {
+            --cooldown;
+            return;
+        }
+        const double target = std::clamp(47500.0, 1.32 * period, 2.10 * period);
+        const double step = std::min(350.0, 0.015 * period);
+        double correction = std::clamp(0.35 * (latency - target) / n, -2 * step, step);
+        if (excess > 0.010 || w.gpuFrame.peak > 1.20 * period)
+        {
+            correction = std::min(correction, -step);
+            limit *= 0.75;
+        }
+        else
+            limit = std::min({ limit + 1800, 0.90 * period, 24000.0 });
+        phase += (correction < phase ? 0.85 : 0.55) * (correction - phase);
+    }
+
+    double Plan(double elapsed)
+    {
+        if (period && elapsed > 1.35 * period)
+            Retreat();
+        if (!(elapsed >= 0 && elapsed < period + phase))
+            return 0;
+        return std::clamp(period + phase - wakeError - elapsed, 0.0, limit);
+    }
+
+    void ObserveWake(double requested, double elapsed)
+    {
+        if (elapsed >= requested + 2000)
+            Retreat();
+        else if (elapsed >= requested)
             wakeError += 0.25 * (std::min(500.0, elapsed - requested) - wakeError);
     }
 };

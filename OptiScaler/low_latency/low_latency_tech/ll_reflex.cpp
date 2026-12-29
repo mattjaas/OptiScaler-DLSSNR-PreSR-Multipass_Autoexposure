@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ll_reflex.h"
 
+#include <Config.h>
 #include <hooks/LibraryLoad_Hooks.h>
 #include <nvapi/NvApiHooks.h>
 #include <framegen/dlssg/DlssgTelemetry.h>
@@ -161,6 +162,7 @@ struct Reflex::Pacer
     FgDiagnostics::AdaptiveBudgetV2 v2;
     FgDiagnostics::AdaptiveBudgetV3 v3;
     FgDiagnostics::AdaptiveBudgetV4 v4;
+    FgDiagnostics::AdaptiveBudgetV5 v5;
     FgDiagnostics::History history;
     NV_LATENCY_RESULT_PARAMS report {};
 
@@ -179,6 +181,7 @@ struct Reflex::Pacer
         v2 = {};
         v3 = {};
         v4 = {};
+        v5 = {};
         history = {};
     }
 
@@ -192,7 +195,18 @@ struct Reflex::Pacer
         const auto version = FgDiagnostics::Version(next);
         const bool useV2 = version == FgDiagnostics::AdaptiveVersion::V2;
         const bool useV3 = version == FgDiagnostics::AdaptiveVersion::V3;
-        const bool useV4 = FgDiagnostics::PaceAtMarker(next);
+        const bool useV4 = version == FgDiagnostics::AdaptiveVersion::V4;
+        const bool useV5 = version == FgDiagnostics::AdaptiveVersion::V5;
+        if (useV5)
+        {
+            if (!markerId || markerId == v5.lastMarker)
+                return -1;
+            const bool nr = Config::Instance()->DlssNrEnabled.value_or_default();
+            if (v5.NeedsReset(markerId, nr))
+                Reset(next, fg);
+            v5.nr = nr;
+            v5.lastMarker = markerId;
+        }
         if (useV4 && !v4.Accept(markerId))
             return -1;
         if (!lastPoll || now - lastPoll >= 160)
@@ -203,7 +217,9 @@ struct Reflex::Pacer
             FgDiagnostics::Window w;
             if (ReflexHooks::nvapiGetLatency(device, &report) == NVAPI_OK)
                 history.Read(report.frameReport, w);
-            if (useV4)
+            if (useV5)
+                v5.Update(w);
+            else if (useV4)
                 v4.Update(w);
             else if (w.frames && w.active.n == w.frames && w.gpuFrame.n == w.frames && w.present.n == w.frames)
             {
@@ -227,7 +243,7 @@ struct Reflex::Pacer
 
         const double start = Util::MillisecondsNow();
         const double elapsed = (start - lastReturn) * 1000;
-        const double us = useV4 ? v4.Plan(elapsed) : useV3 ? v3.Plan(elapsed) :
+        const double us = useV5 ? v5.Plan(elapsed) : useV4 ? v4.Plan(elapsed) : useV3 ? v3.Plan(elapsed) :
                           useV2 ? v2.Plan(elapsed) : budget.Plan(elapsed);
         lastReturn = start;
         if (us < 250 || next != FgDiagnostics::SleepEpoch())
@@ -245,7 +261,10 @@ struct Reflex::Pacer
             v2 = {};
             v3 = {};
             v4 = {};
+            v5 = {};
         }
+        else if (useV5)
+            v5.ObserveWake(us, (lastReturn - start) * 1000);
         else if (useV4)
             v4.ObserveWake(us, (lastReturn - start) * 1000);
         else if (useV3)
