@@ -138,12 +138,13 @@ void RecordFgTiming(IUnknown* device, double sleepUs, FgDiagnostics::ReflexMode 
         };
         LOG_INFO("[FG gameplay] variant={} | P95 ms: GPU frame {} CPU sim {} Sim to GPU end {} | "
                  "Sim to GPU end <50ms={}/{} | adaptive wait peak ms={} | site={} delayed={}/{} | "
-                 "Marker entry to GPU end {} ms ({} matched)",
+                 "Marker entry to GPU end {} ms ({} matched) | entry <50ms={}/{}",
                  VariantLabel(epoch), p95(samples.gpu), p95(samples.cpu), p95(samples.latency),
                  samples.below50, samples.latency.count,
                  w.adaptiveWait.n ? std::format("{:.2f}", w.adaptiveWait.peak / 1000) : "n/a",
                  PaceAtMarker(epoch) ? "SIMULATION_START" : PaceAtSleep(epoch) ? "Sleep" : "none",
-                 w.delayed, w.adaptiveWait.n, ms(w.arrivalToGpuEnd), w.arrivalToGpuEnd.n);
+                 w.delayed, w.adaptiveWait.n, ms(w.arrivalToGpuEnd), w.arrivalToGpuEnd.n,
+                 w.arrivalBelow50, w.arrivalToGpuEnd.n);
     }
     capture.times.Reset();
     capture.start = now;
@@ -163,6 +164,7 @@ struct Reflex::Pacer
     FgDiagnostics::AdaptiveBudgetV3 v3;
     FgDiagnostics::AdaptiveBudgetV4 v4;
     FgDiagnostics::AdaptiveBudgetV5 v5;
+    FgDiagnostics::AdaptiveBudgetV6 v6;
     FgDiagnostics::History history;
     NV_LATENCY_RESULT_PARAMS report {};
 
@@ -182,6 +184,7 @@ struct Reflex::Pacer
         v3 = {};
         v4 = {};
         v5 = {};
+        v6 = {};
         history = {};
     }
 
@@ -197,7 +200,8 @@ struct Reflex::Pacer
         const bool useV3 = version == FgDiagnostics::AdaptiveVersion::V3;
         const bool useV4 = version == FgDiagnostics::AdaptiveVersion::V4;
         const bool useV5 = version == FgDiagnostics::AdaptiveVersion::V5;
-        if (useV5)
+        const bool useV6 = version == FgDiagnostics::AdaptiveVersion::V6;
+        if (useV5 || useV6)
         {
             if (!markerId || markerId == v5.lastMarker)
                 return -1;
@@ -216,8 +220,10 @@ struct Reflex::Pacer
             report.version = NV_LATENCY_RESULT_PARAMS_VER;
             FgDiagnostics::Window w;
             if (ReflexHooks::nvapiGetLatency(device, &report) == NVAPI_OK)
-                history.Read(report.frameReport, w);
-            if (useV5)
+                history.Read(report.frameReport, w, nullptr, useV6 ? &v6.costs : nullptr);
+            if (useV6)
+                v6.Update(w);
+            else if (useV5)
                 v5.Update(w);
             else if (useV4)
                 v4.Update(w);
@@ -243,7 +249,8 @@ struct Reflex::Pacer
 
         const double start = Util::MillisecondsNow();
         const double elapsed = (start - lastReturn) * 1000;
-        const double us = useV5 ? v5.Plan(elapsed) : useV4 ? v4.Plan(elapsed) : useV3 ? v3.Plan(elapsed) :
+        const double us = useV6 ? v6.Plan(elapsed) : useV5 ? v5.Plan(elapsed) :
+                          useV4 ? v4.Plan(elapsed) : useV3 ? v3.Plan(elapsed) :
                           useV2 ? v2.Plan(elapsed) : budget.Plan(elapsed);
         lastReturn = start;
         if (us < 250 || next != FgDiagnostics::SleepEpoch())
@@ -262,7 +269,10 @@ struct Reflex::Pacer
             v3 = {};
             v4 = {};
             v5 = {};
+            v6 = {};
         }
+        else if (useV6)
+            v6.ObserveWake(us, (lastReturn - start) * 1000);
         else if (useV5)
             v5.ObserveWake(us, (lastReturn - start) * 1000);
         else if (useV4)
@@ -278,7 +288,7 @@ struct Reflex::Pacer
 Reflex::Reflex() = default;
 Reflex::~Reflex() = default;
 
-double Reflex::adaptiveWait(uint64_t epoch, uint64_t markerId)
+double Reflex::adaptiveWait(uint64_t epoch, uint64_t markerId, double entry)
 {
     std::unique_lock lock(pacerMutex, std::try_to_lock);
     if (!lock)
@@ -292,7 +302,10 @@ double Reflex::adaptiveWait(uint64_t epoch, uint64_t markerId)
     }
     if (!pacer)
         pacer = std::make_unique<Pacer>();
-    return pacer->Wait(device, epoch, fg.sent.load() + 1, markerId);
+    const double waited = pacer->Wait(device, epoch, fg.sent.load() + 1, markerId);
+    if (waited >= 0 && FgDiagnostics::Version(epoch) == FgDiagnostics::AdaptiveVersion::V6)
+        pacer->v6.costs.Save(markerId, (Util::MillisecondsNow() - entry) * 1000);
+    return waited;
 }
 
 bool ReflexDriverReady()
@@ -470,8 +483,9 @@ void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
         const auto epoch = FgDiagnostics::SleepEpoch();
         const bool pace = FgDiagnostics::PaceAtMarker(epoch) && device && device == target && params.frameID;
         const bool log = FgDiagnostics::Enabled();
-        const double entry = pace && log ? Util::MillisecondsNow() : 0;
-        const double adaptiveUs = pace ? adaptiveWait(epoch, params.frameID) : -1;
+        const bool feedback = pace && FgDiagnostics::Version(epoch) == FgDiagnostics::AdaptiveVersion::V6;
+        const double entry = pace && (log || feedback) ? Util::MillisecondsNow() : 0;
+        const double adaptiveUs = pace ? adaptiveWait(epoch, params.frameID, entry) : -1;
         const double cost = pace && log ? (Util::MillisecondsNow() - entry) * 1000 : -1;
         ReflexHooks::nvapiSetLatencyMarker(target, &params);
         if (log)

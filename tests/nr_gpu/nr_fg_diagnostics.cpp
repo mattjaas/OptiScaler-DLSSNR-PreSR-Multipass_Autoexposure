@@ -59,6 +59,10 @@ int main()
     if (fifth == SleepEpoch() || !PaceAtMarker(SleepEpoch()) || PaceAtSleep(SleepEpoch()) ||
         std::string(VariantLabel(SleepEpoch())) != "V5")
         return 85;
+    SelectSleep(true, true, AdaptiveVersion::V6);
+    if (!PaceAtMarker(SleepEpoch()) || PaceAtSleep(SleepEpoch()) ||
+        std::string(VariantLabel(SleepEpoch())) != "V6" || sleep() != 0 || calls != 2)
+        return 95;
     SelectSleep(true, true);
     if (original == SleepEpoch() || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 46;
@@ -294,6 +298,59 @@ int main()
     v5.Update({});
     if (v5.Plan(4000))
         return 94;
+
+    AdaptiveBudgetV6 v6;
+    auto updateV6 = [&](double entry, double cost, double frame = 23500, double active = 22200) {
+        Window batch;
+        for (int i = 0; i < 7; ++i)
+        {
+            ++batch.frames;
+            batch.gpuFrame.Add(frame);
+            batch.active.Add(active);
+            batch.simToGpuEnd.Add(entry - cost);
+            batch.arrivalToGpuEnd.Add(entry);
+        }
+        v6.Update(batch);
+    };
+    for (int i = 0; i < 4; ++i)
+        updateV6(64000, 0);
+    if (v6.Plan(0))
+        return 96;
+    updateV6(64000, 0);
+    if (v6.Plan(0) != 2000 || v6.Plan(24000) || v6.Plan(NAN))
+        return 97;
+    // A shifted driver timestamp alone must not count as a win.
+    for (int i = 0; i < 3; ++i)
+        updateV6(64000, 2000);
+    if (v6.Plan(0) || !v6.cooldown)
+        return 98;
+    for (int i = 0; i < 6; ++i)
+        updateV6(64000, 0);
+    updateV6(66000, 500);
+    updateV6(62500, 2000);
+    updateV6(62000, 2000);
+    if (v6.Plan(0) != 2000 || v6.probe)
+        return 99;
+    updateV6(47000, 2000);
+    updateV6(47000, 2000);
+    if (v6.probe || v6.limit != 2000)
+        return 100;
+    updateV6(64000, 2000, 26000);
+    if (v6.Plan(0))
+        return 101;
+    v6 = {};
+    for (int i = 0; i < 5; ++i)
+        updateV6(81000, 0, 35000, 34000);
+    if (!v6.Plan(0))
+        return 102;
+    Window unmatched;
+    unmatched.frames = 1;
+    unmatched.simToGpuEnd.Add(80000);
+    unmatched.gpuFrame.Add(35000);
+    unmatched.active.Add(34000);
+    v6.Update(unmatched);
+    if (v6.Plan(0))
+        return 103;
     MarkerCosts costs;
     costs.Save(263, 3500);
     costs.Save(7, 1200);
@@ -386,7 +443,7 @@ int main()
     data[1].inputSampleTime = 500;
     data[1].frameID = 7;
     history.Read(data, w, nullptr, &costs);
-    if (w.arrivalToGpuEnd.MeanMs() != 20.2 || w.arrivalToGpuEnd.n != 1)
+    if (w.arrivalToGpuEnd.MeanMs() != 20.2 || w.arrivalToGpuEnd.n != 1 || w.arrivalBelow50 != 1)
         return 81;
     history.Read(data, w);
     if (w.frames != 1 || w.gpuFrame.MeanMs() != 10 || w.active.MeanMs() != 8 || w.fg.MeanMs() != 1 ||
@@ -411,5 +468,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive V1/V2/V3/V4/V5, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
+    std::cout << "PASS: adaptive V1/V2/V3/V4/V5/V6, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
 }

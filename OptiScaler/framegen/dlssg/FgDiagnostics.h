@@ -19,17 +19,19 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
-enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5 };
+enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5, V6 };
 inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 7); }
 inline bool PaceAtMarker(uint64_t epoch)
 {
-    return Adaptive(epoch) && (Version(epoch) == AdaptiveVersion::V4 || Version(epoch) == AdaptiveVersion::V5);
+    return Adaptive(epoch) && Version(epoch) >= AdaptiveVersion::V4;
 }
 inline bool PaceAtSleep(uint64_t epoch) { return Adaptive(epoch) && !PaceAtMarker(epoch); }
 inline const char* VariantLabel(uint64_t epoch)
 {
     if (!Adaptive(epoch))
         return BypassSleep(epoch) ? "Bypass" : "Native";
+    if (Version(epoch) == AdaptiveVersion::V6)
+        return "V6";
     if (Version(epoch) == AdaptiveVersion::V5)
         return "V5";
     if (PaceAtMarker(epoch))
@@ -92,7 +94,7 @@ struct Window
 {
     Metric sleep, simulation, submit, present, gpuFrame, active, internalGap, between, fg;
     Metric adaptiveWait, simToGpuEnd, inputToGpuEnd, arrivalToGpuEnd;
-    unsigned delayed = 0;
+    unsigned delayed = 0, arrivalBelow50 = 0;
     unsigned frames = 0;
 };
 
@@ -183,7 +185,11 @@ struct History
             {
                 const double cost = costs->Lookup(r.frameID);
                 if (cost >= 0)
-                    w.arrivalToGpuEnd.Add(double(end - r.simStartTime) + cost);
+                {
+                    const double arrival = double(end - r.simStartTime) + cost;
+                    w.arrivalToGpuEnd.Add(arrival);
+                    w.arrivalBelow50 += arrival < 50000;
+                }
             }
             w.inputToGpuEnd.Span(r.inputSampleTime, end);
             w.submit.Span(r.renderSubmitStartTime, r.renderSubmitEndTime);
@@ -526,6 +532,120 @@ struct AdaptiveBudgetV5
         else
             limit = std::min({ limit + 1800, 0.90 * period, 24000.0 });
         phase += (correction < phase ? 0.85 : 0.55) * (correction - phase);
+    }
+
+    double Plan(double elapsed)
+    {
+        if (period && elapsed > 1.35 * period)
+            Retreat();
+        if (!(elapsed >= 0 && elapsed < period + phase))
+            return 0;
+        return std::clamp(period + phase - wakeError - elapsed, 0.0, limit);
+    }
+
+    void ObserveWake(double requested, double elapsed)
+    {
+        if (elapsed >= requested + 2000)
+            Retreat();
+        else if (elapsed >= requested)
+            wakeError += 0.25 * (std::min(500.0, elapsed - requested) - wakeError);
+    }
+};
+
+// V6 evaluates each increase against completed frames including the time
+// spent before SIMULATION_START. Queue pressure is a proxy, not a fence count.
+struct AdaptiveBudgetV6
+{
+    MarkerCosts costs;
+    unsigned warmup = 0, cooldown = 0, probe = 0;
+    double baseline = 0, period = 0, limit = 0, phase = 0, wakeError = 0;
+    double savedLimit = 0, reference = 0, referenceCost = 0, referencePeriod = 0;
+    double trial = 0, trialCost = 0;
+
+    void Retreat()
+    {
+        probe = 0;
+        cooldown = 3;
+        limit = phase = 0;
+    }
+
+    void Update(const Window& w)
+    {
+        const unsigned n = w.frames;
+        if (!n || w.gpuFrame.n != n || w.active.n != n || w.simToGpuEnd.n != n || w.arrivalToGpuEnd.n != n)
+            return Retreat();
+        const double frame = w.gpuFrame.sum / n, active = w.active.sum / n;
+        const double latency = w.arrivalToGpuEnd.sum / n, sim = w.simToGpuEnd.sum / n;
+        if (!(frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
+              sim >= active && latency >= sim && latency <= 8 * frame))
+            return Retreat();
+        const double gap = 1 - active / frame;
+        if (warmup < 4)
+        {
+            baseline += std::min(gap, 0.075) * 0.25;
+            ++warmup;
+            return;
+        }
+        const double estimate = std::min(frame, active / (1 - baseline));
+        if (period && (estimate < 0.90 * period || estimate > 1.12 * period))
+        {
+            period = estimate;
+            return Retreat();
+        }
+        period = period ? period + (estimate < period ? 0.8 : 0.5) * (estimate - period) : estimate;
+        if (gap > baseline + 0.03 || w.gpuFrame.peak > 1.35 * period || sim < 1.25 * period)
+            return Retreat();
+        const double cap = std::min(0.85 * period, 24000.0);
+        limit = std::min(limit, cap);
+        if (gap > baseline + 0.009 || w.gpuFrame.peak > 1.18 * period)
+        {
+            limit *= 0.6;
+            phase = 0;
+            probe = 0;
+            cooldown = 2;
+            return;
+        }
+        if (cooldown)
+        {
+            --cooldown;
+            return;
+        }
+        const double cost = latency - sim;
+        const double queued = (latency - active) / period;
+        if (probe)
+        {
+            // Discard the first mixed batch, then compare two settled batches.
+            if (++probe == 2)
+            {
+                phase = 0;
+                return;
+            }
+            if (period < 0.95 * referencePeriod || period > 1.05 * referencePeriod)
+                return Retreat();
+            trial += latency * 0.5;
+            trialCost += cost * 0.5;
+            if (probe < 4)
+                return;
+            probe = 0;
+            if (trial > reference + 500 || (trialCost > referenceCost + 250 && trial > reference - 250))
+            {
+                limit = std::min(savedLimit, cap);
+                cooldown = 5;
+                return;
+            }
+            cooldown = 1;
+            return;
+        }
+        if (latency <= 47500 || queued < 0.55 || limit >= cap)
+            return;
+        savedLimit = limit;
+        reference = latency;
+        referenceCost = cost;
+        referencePeriod = period;
+        trial = trialCost = 0;
+        probe = 1;
+        limit = std::min(cap, limit + std::clamp((latency - 47500) * 0.15, 500.0, 2000.0));
+        phase = std::min(250.0, period * 0.01);
     }
 
     double Plan(double elapsed)

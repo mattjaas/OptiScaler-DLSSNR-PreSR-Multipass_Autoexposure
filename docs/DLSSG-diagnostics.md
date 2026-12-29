@@ -32,7 +32,7 @@ does not confirm a bypass took place. Skipped calls contribute no Sleep duration
 With native DLSS-G active, select **Bypass Reflex Sleep** and then **Adaptive CPU wait**
 on the D3D Reflex output. Both switches default to off each launch. Turning off the
 parent clears both. Adaptive mode works independently of logging. V1–V3 wait on
-the D3D Reflex output's Sleep path. V4 and V5 wait at simulation start. Missing FG
+the D3D Reflex output's Sleep path. V4–V6 wait at simulation start. Missing FG
 telemetry or sustained missing timing data leaves full bypass.
 
 The controller polls NVAPI frame history at most once per 160 ms while active.
@@ -54,7 +54,7 @@ does not prove an improvement. Revert to full bypass if throughput suffers.
 
 ### Choosing an adaptive variant
 
-Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1, V2, V3, V4 or V5
+Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1 through V6
 under **Adaptive variant**. The selector requires active native DLSS-G and D3D
 Reflex output. The options are session-only. Clearing either parent returns the
 selection to V1. Each change resets timing history.
@@ -91,8 +91,19 @@ to 1.32–2.10 GPU frame periods. Excess idle time or frame spikes reduce
 the wait. Large stalls suspend waiting for two healthy batches. Changing
 the NR enable switch resets the timing history in either direction.
 
+V6 matches pre-marker time to NVAPI frame IDs even with logging off. It
+estimates queue pressure from marker entry to GPU completion minus GPU active
+time, divided by the estimated frame period. This includes CPU work and is
+only a proxy. After four warmup batches, V6 tests a higher wait ceiling
+when the interval exceeds 47.5 ms and pressure exceeds 0.55 periods.
+It skips one mixed batch and evaluates two more. An increase in measured
+wait of over 0.25 ms must save at least 0.25 ms including that wait.
+A regression over 0.5 ms also rolls back the trial. GPU idle time and
+frame spikes reduce or suspend waiting. Missing matches suspend waiting.
+Changing NR or the FG multiplier clears the controller and frame history.
+
 In `[FG gameplay]`, `site` identifies where the selected variant can wait.
-`delayed` counts actual waits over eligible samples. In V4 and V5, `skipped=0` is
+`delayed` counts actual waits over eligible samples. In V4–V6, `skipped=0` is
 normal if the game stops calling Sleep. `Marker entry to GPU end` adds the
 measured pre-marker overhead and wait to the simulation interval using matching
 driver frame IDs. Check the matched count. Neither metric proves a reduction
@@ -100,7 +111,7 @@ in input latency. If input is sampled before this marker, a shorter reported
 simulation interval may simply reflect the shifted timestamp and input latency
 can increase. Compare steering response and actual displayed frame pacing.
 
-Compare V4/V5/V5/V4 with the same camera and settings. Repeat the same NR
+Compare V5/V6/V6/V5 with the same camera and settings. Repeat the same NR
 switch at the same point in each run and analyze each load separately.
 Allow 6 seconds to settle
 and record 20 seconds per segment. Then repeat a 60–90 second gameplay route
@@ -111,8 +122,9 @@ maximum. This is a render completion interval, not a displayed frame interval.
 Compare actual displayed FPS, camera motion and mouse response as well.
 
 With logging enabled, `[FG gameplay]` includes per-window P95 values for GPU
-frame time, CPU simulation markers and simulation-to-GPU-end time. The fraction
-below 50 ms counts only valid simulation-to-GPU-end samples. Sum numerators
+frame time, CPU simulation markers and simulation-to-GPU-end time.
+`Sim to GPU end <50ms` excludes the pre-marker wait. The separate
+`entry <50ms` fraction includes it for matched frames. Sum numerators
 and denominators separately across windows. Missing markers can yield 0/0.
 Percentiles use up to 1024 valid samples per metric per window. They cannot
 be averaged to obtain a whole-run percentile. The CPU interval includes waits
