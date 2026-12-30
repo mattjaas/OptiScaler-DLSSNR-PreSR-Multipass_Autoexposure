@@ -19,17 +19,19 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
-enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5, V6 };
+enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5, V6, V7 };
 inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 7); }
 inline bool PaceAtMarker(uint64_t epoch)
 {
-    return Adaptive(epoch) && Version(epoch) >= AdaptiveVersion::V4;
+    return Adaptive(epoch) && Version(epoch) >= AdaptiveVersion::V4 && Version(epoch) <= AdaptiveVersion::V6;
 }
 inline bool PaceAtSleep(uint64_t epoch) { return Adaptive(epoch) && !PaceAtMarker(epoch); }
 inline const char* VariantLabel(uint64_t epoch)
 {
     if (!Adaptive(epoch))
         return BypassSleep(epoch) ? "Bypass" : "Native";
+    if (Version(epoch) == AdaptiveVersion::V7)
+        return "V7";
     if (Version(epoch) == AdaptiveVersion::V6)
         return "V6";
     if (Version(epoch) == AdaptiveVersion::V5)
@@ -320,7 +322,8 @@ struct AdaptiveBudgetV3
     double baseline = 0, period = 0, correction = 0, wakeError = 0;
     double filteredGap = 0, queueError = 0;
 
-    void Update(double frame, double active, double present, double simToEnd, double peak, unsigned frames)
+    void Update(double frame, double active, double present, double simToEnd, double peak, unsigned frames,
+                bool useV7Target = false)
     {
         if (!(frames && frame >= 2500 && frame <= 60000 && active > 0 && active <= frame &&
               present >= 0 && present <= 2 * frame && simToEnd >= active && simToEnd <= 8 * frame &&
@@ -351,7 +354,8 @@ struct AdaptiveBudgetV3
             period += (estimate < period ? 0.55 : 0.4) * (estimate - period);
 
         filteredGap += 0.35 * (gap - baseline - filteredGap);
-        const double error = simToEnd - 1.90 * period;
+        const double goal = useV7Target ? std::clamp(47500.0, 1.50 * period, 1.90 * period) : 1.90 * period;
+        const double error = simToEnd - goal;
         queueError += 0.55 * (error - queueError);
         const bool slow = peak > 1.16 * period || gap > baseline + 0.016;
         slowBatches = slow ? std::min(3u, slowBatches + 1) : 0;
@@ -384,6 +388,70 @@ struct AdaptiveBudgetV3
     {
         if (elapsed >= requested && elapsed - requested < 2000)
             wakeError += 0.25 * (std::min(500.0, elapsed - requested) - wakeError);
+    }
+};
+
+// V7 runs exclusively at Sleep. Shift a small part of observed Present
+// blocking into the next batch, keeping a reserve for CPU timing variation.
+struct AdaptiveBudgetV7
+{
+    AdaptiveBudgetV3 controller;
+    Metric waits;
+    double limit = 0;
+
+    void Update(const Window& w)
+    {
+        const unsigned n = w.frames;
+        const double paid = waits.n ? waits.sum / waits.n : 0;
+        waits = {};
+        if (!n || w.gpuFrame.n != n || w.active.n != n || w.present.n != n || w.simToGpuEnd.n != n)
+        {
+            *this = {};
+            return;
+        }
+        const double frame = w.gpuFrame.sum / n, active = w.active.sum / n;
+        const double present = w.present.sum / n, latency = w.simToGpuEnd.sum / n;
+        const double previous = controller.period;
+        controller.Update(frame, active, present, latency, w.gpuFrame.peak, n, true);
+        const double period = controller.period;
+        limit = 0;
+        if (!period)
+            return;
+        const double excess = 1 - active / frame - controller.baseline;
+        if ((previous && (period < 0.93 * previous || period > 1.15 * previous)) ||
+            excess > 0.035 || w.gpuFrame.peak > 1.40 * period || latency < 1.35 * period)
+        {
+            controller.correction = controller.queueError = 0;
+            return;
+        }
+        if (excess > 0.010 || controller.slowBatches >= 2 || present < 600)
+        {
+            limit = paid * 0.70;
+            controller.correction = std::min(0.0, controller.correction);
+            return;
+        }
+        const double reserve = std::max(1000.0, 0.05 * period);
+        const double step = std::min(2000.0, 0.08 * period);
+        limit = std::max(0.0, paid + std::clamp(present - reserve, -step, step));
+    }
+
+    double Plan(double elapsed)
+    {
+        const double request = std::min(limit, controller.Plan(elapsed));
+        if (request < 250)
+            waits.Add(0);
+        return request;
+    }
+
+    void ObserveWake(double requested, double elapsed)
+    {
+        if (elapsed >= requested + 2000)
+        {
+            *this = {};
+            return;
+        }
+        waits.Add(elapsed);
+        controller.ObserveWake(requested, elapsed);
     }
 };
 

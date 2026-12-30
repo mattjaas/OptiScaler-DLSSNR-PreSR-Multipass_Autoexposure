@@ -63,6 +63,10 @@ int main()
     if (!PaceAtMarker(SleepEpoch()) || PaceAtSleep(SleepEpoch()) ||
         std::string(VariantLabel(SleepEpoch())) != "V6" || sleep() != 0 || calls != 2)
         return 95;
+    SelectSleep(true, true, AdaptiveVersion::V7);
+    if (PaceAtMarker(SleepEpoch()) || !PaceAtSleep(SleepEpoch()) ||
+        std::string(VariantLabel(SleepEpoch())) != "V7" || sleep() != 0 || calls != 2)
+        return 104;
     SelectSleep(true, true);
     if (original == SleepEpoch() || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 46;
@@ -186,6 +190,64 @@ int main()
     v3.Update(25000, 24000, 10000, 53000, 28000, 0);
     if (v3.Plan(0))
         return 68;
+    AdaptiveBudgetV7 v7;
+    auto updateV7 = [&](double frame, double active, double present, double latency) {
+        Window batch;
+        for (int i = 0; i < 6; ++i)
+        {
+            ++batch.frames;
+            batch.gpuFrame.Add(frame);
+            batch.active.Add(active);
+            batch.present.Add(present);
+            batch.simToGpuEnd.Add(latency);
+        }
+        v7.Update(batch);
+    };
+    for (int i = 0; i < 4; ++i)
+        updateV7(28000, 27000, 22000, 64000);
+    if (v7.Plan(0))
+        return 105;
+    // Idealized blocked Present: a wait before simulation displaces
+    // equivalent blocking later in the frame, preserving GPU throughput.
+    double shifted = 0;
+    for (int batch = 0; batch < 40; ++batch)
+    {
+        updateV7(28000, 27000, 22000 - shifted, 64000 - shifted);
+        if (v7.limit > shifted + 2001)
+            return 106;
+        for (int i = 0; i < 6; ++i)
+        {
+            const double work = 28000 - shifted;
+            shifted = v7.Plan(work);
+            if (shifted < 0 || work + shifted > 28351)
+                return 107;
+            if (shifted >= 250)
+                v7.ObserveWake(shifted, shifted);
+            else
+                shifted = 0; // The timer is not armed for sub-250 us requests.
+        }
+    }
+    if (64000 - shifted >= 50000 || 64000 - shifted < 45500 || v7.Plan(32000) || v7.Plan(NAN))
+        return 108;
+    updateV7(28000, 27000, 100, 64000);
+    if (v7.Plan(0) > shifted * 0.71)
+        return 109;
+    updateV7(32000, 27000, 15000, 68000);
+    if (v7.Plan(0))
+        return 110;
+    v7.Update({});
+    if (v7.controller.warmup || v7.Plan(0))
+        return 111;
+    for (int i = 0; i < 6; ++i)
+        updateV7(48000, 47000, 150, 100000);
+    if (v7.Plan(12000))
+        return 112;
+    updateV7(48000, 47000, 20000, 100000);
+    if (v7.Plan(12000) != 2000)
+        return 113;
+    v7.ObserveWake(2000, 4100);
+    if (v7.Plan(0) || v7.controller.warmup)
+        return 114;
     AdaptiveBudgetV4 v4;
     if (v4.Accept(0) || !v4.Accept(11) || v4.Accept(11))
         return 73;
@@ -468,5 +530,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive V1/V2/V3/V4/V5/V6, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
+    std::cout << "PASS: adaptive V1/V2/V3/V4/V5/V6/V7, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
 }

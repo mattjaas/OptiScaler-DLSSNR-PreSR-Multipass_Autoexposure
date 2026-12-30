@@ -165,6 +165,7 @@ struct Reflex::Pacer
     FgDiagnostics::AdaptiveBudgetV4 v4;
     FgDiagnostics::AdaptiveBudgetV5 v5;
     FgDiagnostics::AdaptiveBudgetV6 v6;
+    FgDiagnostics::AdaptiveBudgetV7 v7;
     FgDiagnostics::History history;
     NV_LATENCY_RESULT_PARAMS report {};
 
@@ -185,6 +186,7 @@ struct Reflex::Pacer
         v4 = {};
         v5 = {};
         v6 = {};
+        v7 = {};
         history = {};
     }
 
@@ -201,6 +203,7 @@ struct Reflex::Pacer
         const bool useV4 = version == FgDiagnostics::AdaptiveVersion::V4;
         const bool useV5 = version == FgDiagnostics::AdaptiveVersion::V5;
         const bool useV6 = version == FgDiagnostics::AdaptiveVersion::V6;
+        const bool useV7 = version == FgDiagnostics::AdaptiveVersion::V7;
         if (useV5 || useV6)
         {
             if (!markerId || markerId == v5.lastMarker)
@@ -221,7 +224,9 @@ struct Reflex::Pacer
             FgDiagnostics::Window w;
             if (ReflexHooks::nvapiGetLatency(device, &report) == NVAPI_OK)
                 history.Read(report.frameReport, w, nullptr, useV6 ? &v6.costs : nullptr);
-            if (useV6)
+            if (useV7)
+                v7.Update(w);
+            else if (useV6)
                 v6.Update(w);
             else if (useV5)
                 v5.Update(w);
@@ -249,7 +254,7 @@ struct Reflex::Pacer
 
         const double start = Util::MillisecondsNow();
         const double elapsed = (start - lastReturn) * 1000;
-        const double us = useV6 ? v6.Plan(elapsed) : useV5 ? v5.Plan(elapsed) :
+        const double us = useV7 ? v7.Plan(elapsed) : useV6 ? v6.Plan(elapsed) : useV5 ? v5.Plan(elapsed) :
                           useV4 ? v4.Plan(elapsed) : useV3 ? v3.Plan(elapsed) :
                           useV2 ? v2.Plan(elapsed) : budget.Plan(elapsed);
         lastReturn = start;
@@ -270,7 +275,10 @@ struct Reflex::Pacer
             v4 = {};
             v5 = {};
             v6 = {};
+            v7 = {};
         }
+        else if (useV7)
+            v7.ObserveWake(us, (lastReturn - start) * 1000);
         else if (useV6)
             v6.ObserveWake(us, (lastReturn - start) * 1000);
         else if (useV5)

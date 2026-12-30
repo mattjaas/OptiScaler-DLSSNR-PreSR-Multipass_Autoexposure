@@ -31,7 +31,7 @@ does not confirm a bypass took place. Skipped calls contribute no Sleep duration
 
 With native DLSS-G active, select **Bypass Reflex Sleep** and then **Adaptive CPU wait**
 on the D3D Reflex output. Both switches default to off each launch. Turning off the
-parent clears both. Adaptive mode works independently of logging. V1–V3 wait on
+parent clears both. Adaptive mode works independently of logging. V1–V3 and V7 wait on
 the D3D Reflex output's Sleep path. V4–V6 wait at simulation start. Missing FG
 telemetry or sustained missing timing data leaves full bypass.
 
@@ -54,7 +54,7 @@ does not prove an improvement. Revert to full bypass if throughput suffers.
 
 ### Choosing an adaptive variant
 
-Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1 through V6
+Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1 through V7
 under **Adaptive variant**. The selector requires active native DLSS-G and D3D
 Reflex output. The options are session-only. Clearing either parent returns the
 selection to V1. Each change resets timing history.
@@ -102,6 +102,15 @@ A regression over 0.5 ms also rolls back the trial. GPU idle time and
 frame spikes reduce or suspend waiting. Missing matches suspend waiting.
 Changing NR or the FG multiplier clears the controller and frame history.
 
+V7 runs the V3 controller only on D3D Reflex Sleep calls. Without Sleep it
+does no pacing or controller polling. Optional timing logs can still collect
+markers. The simulation-to-GPU-end target is 47.5 ms bounded to 1.5–1.9
+estimated frame periods. V7 limits the next batch using the previous mean
+wait (including skipped waits) and Present time, reserving at least 1 ms
+or 5% of a period for variation. Growth is capped at 2 ms or 8% of a period,
+whichever is smaller. Extra GPU gaps, repeated slow frames and short Present
+reduce the limit. Missing reports or excessive timer overshoot restart warmup.
+
 In `[FG gameplay]`, `site` identifies where the selected variant can wait.
 `delayed` counts actual waits over eligible samples. In V4–V6, `skipped=0` is
 normal if the game stops calling Sleep. `Marker entry to GPU end` adds the
@@ -111,7 +120,8 @@ in input latency. If input is sampled before this marker, a shorter reported
 simulation interval may simply reflect the shifted timestamp and input latency
 can increase. Compare steering response and actual displayed frame pacing.
 
-Compare V5/V6/V6/V5 with the same camera and settings. Repeat the same NR
+Compare V3/V7/V7/V3 with the same camera and settings. Check `skipped` and
+`delayed` to distinguish active pacing from periods without Sleep. Repeat the same NR
 switch at the same point in each run and analyze each load separately.
 Allow 6 seconds to settle
 and record 20 seconds per segment. Then repeat a 60–90 second gameplay route
