@@ -19,7 +19,7 @@ inline std::atomic<uint64_t> skippedSleeps { 0 };
 inline uint64_t SleepEpoch() { return sleepEpoch.load(std::memory_order_relaxed); }
 inline bool BypassSleep(uint64_t epoch) { return (epoch & 1) != 0; }
 inline bool Adaptive(uint64_t epoch) { return (epoch & 3) == 3; }
-enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5, V6, V7 };
+enum class AdaptiveVersion : unsigned { V1, V2, V3, V4, V5, V6, V7, V8 };
 inline AdaptiveVersion Version(uint64_t epoch) { return static_cast<AdaptiveVersion>((epoch >> 2) & 7); }
 inline bool PaceAtMarker(uint64_t epoch)
 {
@@ -30,6 +30,8 @@ inline const char* VariantLabel(uint64_t epoch)
 {
     if (!Adaptive(epoch))
         return BypassSleep(epoch) ? "Bypass" : "Native";
+    if (Version(epoch) == AdaptiveVersion::V8)
+        return "V8";
     if (Version(epoch) == AdaptiveVersion::V7)
         return "V7";
     if (Version(epoch) == AdaptiveVersion::V6)

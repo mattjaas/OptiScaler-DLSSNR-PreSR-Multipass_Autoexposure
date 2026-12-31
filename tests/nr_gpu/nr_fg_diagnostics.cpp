@@ -67,6 +67,10 @@ int main()
     if (PaceAtMarker(SleepEpoch()) || !PaceAtSleep(SleepEpoch()) ||
         std::string(VariantLabel(SleepEpoch())) != "V7" || sleep() != 0 || calls != 2)
         return 104;
+    SelectSleep(true, true, AdaptiveVersion::V8);
+    if (Version(SleepEpoch()) != AdaptiveVersion::V8 || PaceAtMarker(SleepEpoch()) || !PaceAtSleep(SleepEpoch()) ||
+        std::string(VariantLabel(SleepEpoch())) != "V8" || sleep() != 0 || calls != 2)
+        return 115;
     SelectSleep(true, true);
     if (original == SleepEpoch() || Version(SleepEpoch()) != AdaptiveVersion::V1)
         return 46;
@@ -190,6 +194,24 @@ int main()
     v3.Update(25000, 24000, 10000, 53000, 28000, 0);
     if (v3.Plan(0))
         return 68;
+    // V8 changes only the V3 target. Test both bounds and the 47.5 ms plateau.
+    for (double period : { 20000.0, 30000.0, 50000.0 })
+    {
+        AdaptiveBudgetV3 originalV3, v8;
+        const double goal = period == 20000 ? 38000 : period == 30000 ? 47500 : 75000;
+        for (int i = 0; i < 6; ++i)
+        {
+            originalV3.Update(period, period, 15000, goal, period, 5);
+            v8.Update(period, period, 15000, goal, period, 5, true);
+        }
+        if (v8.queueError != 0 || v8.Plan(period - 5000) != 5000 || v8.Plan(period) != 0)
+            return 116;
+        if (period == 20000 ? originalV3.Plan(0) != v8.Plan(0) : originalV3.Plan(period - 5000) >= 5000)
+            return 117;
+        v8.ObserveWake(5000, 5200);
+        if (v8.Plan(period - 5000) != 4950 || v8.Plan(0) > 24000)
+            return 118;
+    }
     AdaptiveBudgetV7 v7;
     auto updateV7 = [&](double frame, double active, double present, double latency) {
         Window batch;
@@ -530,5 +552,5 @@ int main()
     generation.fetch_add(1);
     if (Enabled())
         return 8;
-    std::cout << "PASS: adaptive V1/V2/V3/V4/V5/V6/V7, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
+    std::cout << "PASS: adaptive V1/V2/V3/V4/V5/V6/V7/V8, marker pacing, P99, Sleep bypass, Reflex, GPU clients and gaps\n";
 }

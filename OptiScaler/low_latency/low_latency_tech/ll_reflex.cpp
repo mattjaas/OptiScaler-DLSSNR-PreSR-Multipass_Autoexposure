@@ -199,7 +199,8 @@ struct Reflex::Pacer
             return -1;
         const auto version = FgDiagnostics::Version(next);
         const bool useV2 = version == FgDiagnostics::AdaptiveVersion::V2;
-        const bool useV3 = version == FgDiagnostics::AdaptiveVersion::V3;
+        const bool useV8 = version == FgDiagnostics::AdaptiveVersion::V8;
+        const bool useV3 = version == FgDiagnostics::AdaptiveVersion::V3 || useV8;
         const bool useV4 = version == FgDiagnostics::AdaptiveVersion::V4;
         const bool useV5 = version == FgDiagnostics::AdaptiveVersion::V5;
         const bool useV6 = version == FgDiagnostics::AdaptiveVersion::V6;
@@ -237,7 +238,8 @@ struct Reflex::Pacer
                 lastValid = now;
                 if (useV3)
                     v3.Update(w.gpuFrame.sum / w.frames, w.active.sum / w.frames, w.present.sum / w.frames,
-                              w.simToGpuEnd.n == w.frames ? w.simToGpuEnd.sum / w.frames : 0, w.gpuFrame.peak, w.frames);
+                              w.simToGpuEnd.n == w.frames ? w.simToGpuEnd.sum / w.frames : 0, w.gpuFrame.peak, w.frames,
+                              useV8);
                 else if (useV2)
                     v2.Update(w.gpuFrame.sum / w.frames, w.active.sum / w.frames, w.present.sum / w.frames,
                               w.simToGpuEnd.n == w.frames ? w.simToGpuEnd.sum / w.frames : 0, w.gpuFrame.peak);

@@ -31,7 +31,7 @@ does not confirm a bypass took place. Skipped calls contribute no Sleep duration
 
 With native DLSS-G active, select **Bypass Reflex Sleep** and then **Adaptive CPU wait**
 on the D3D Reflex output. Both switches default to off each launch. Turning off the
-parent clears both. Adaptive mode works independently of logging. V1–V3 and V7 wait on
+parent clears both. Adaptive mode works independently of logging. V1–V3 and V7–V8 wait on
 the D3D Reflex output's Sleep path. V4–V6 wait at simulation start. Missing FG
 telemetry or sustained missing timing data leaves full bypass.
 
@@ -54,7 +54,7 @@ does not prove an improvement. Revert to full bypass if throughput suffers.
 
 ### Choosing an adaptive variant
 
-Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1 through V7
+Leave **Bypass Reflex Sleep** and **Adaptive CPU wait** enabled. Choose V1 through V8
 under **Adaptive variant**. The selector requires active native DLSS-G and D3D
 Reflex output. The options are session-only. Clearing either parent returns the
 selection to V1. Each change resets timing history.
@@ -111,6 +111,10 @@ or 5% of a period for variation. Growth is capped at 2 ms or 8% of a period,
 whichever is smaller. Extra GPU gaps, repeated slow frames and short Present
 reduce the limit. Missing reports or excessive timer overshoot restart warmup.
 
+V8 runs the original V3 controller with only its target changed to V7's
+47.5 ms bounded to 1.5–1.9 estimated frame periods. It retains V3's wait
+limits, filtering and wake correction. It only paces on Sleep calls.
+
 In `[FG gameplay]`, `site` identifies where the selected variant can wait.
 `delayed` counts actual waits over eligible samples. In V4–V6, `skipped=0` is
 normal if the game stops calling Sleep. `Marker entry to GPU end` adds the
@@ -120,7 +124,8 @@ in input latency. If input is sampled before this marker, a shorter reported
 simulation interval may simply reflect the shifted timestamp and input latency
 can increase. Compare steering response and actual displayed frame pacing.
 
-Compare V3/V7/V7/V3 with the same camera and settings. Check `skipped` and
+Compare V3/V8/V8/V3 to isolate the target change, or V7/V8/V8/V7 to isolate
+the wait limits, with the same camera and settings. Check `skipped` and
 `delayed` to distinguish active pacing from periods without Sleep. Repeat the same NR
 switch at the same point in each run and analyze each load separately.
 Allow 6 seconds to settle
